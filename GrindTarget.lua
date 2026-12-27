@@ -4,7 +4,7 @@
 -- Carry a blowgun, darts, a throwing dagger, a regular dagger, a club, and a short spear.
 -- A held quiver of darts can stay in the other hand.
 -- Ranged stages train one UD away, and melee stages train in the targets' rank.
--- Melee disarms each target first while Disarming still needs uses and fatigue is at least 3.
+-- Sharp, blunt, and piercing practice disarm first while Disarming needs uses and fatigue is at least 3.
 -- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
@@ -684,29 +684,31 @@ local function tick()
         tryDisarm(target, vitals, true)
         return
     end
-    local disarm = disarmEnabled and not active.disarmed and active.skills.disarming > 0
-        and (tonumber(vitals.fatigue) or 0) >= 3
-    if active.range == nil and (stage.key ~= "psi" or (active.targetCount or 0) == 0 or disarm) then
+    local target = targetOrdinal(active.index)
+    if stage.key == "psi" then
+        if (active.targetCount or 0) == 0 then
+            if now >= active.nextTac then issue("tac", "tac", { ranks = {} }) end
+        else
+            castPsiDart(target, vitals, now)
+        end
+        return
+    end
+    if active.range == nil then
         if now >= active.nextTac then issue("tac", "tac", { ranks = {} }) end
         return
     end
-    if stage.key ~= "psi" or disarm then
-        local desired = stage.ranged and (active.range < 0 and -1 or 1) or 0
-        local adjustment = active.range - desired
-        if adjustment ~= 0 then
-            return issue((adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment), "move")
-        end
+    local desired = stage.ranged and (active.range < 0 and -1 or 1) or 0
+    local adjustment = active.range - desired
+    if adjustment ~= 0 then
+        return issue((adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment), "move")
     end
-    local target = targetOrdinal(active.index)
     if stage.key == "missile" then
         if active.loaded then issue("fire " .. target, "fire")
         else issue("nock dart", "nock") end
     elseif stage.key == "thrown" then
         issue("kill " .. target, "throw")
-    elseif disarm and tryDisarm(target, vitals, false) then
+    elseif disarmEnabled and not active.disarmed and active.skills.disarming > 0 and tryDisarm(target, vitals, false) then
         return
-    elseif stage.key == "psi" then
-        castPsiDart(target, vitals, now)
     else
         issue("kill " .. target, "attack")
     end
