@@ -395,6 +395,10 @@ local function reply(pending, lower, now)
         end
     end
     if kind == "psi" then
+        if lower == "you fail to focus your concentration properly." then
+            session.attacks = session.attacks + 1
+            return complete(now, 1)
+        end
         local points = tonumber(lower:match("^you expend (%d+) psi points?%.$"))
         if points then
             session.dartCost, session.requiredPsi, session.rangeErrors = points, nil, 0
