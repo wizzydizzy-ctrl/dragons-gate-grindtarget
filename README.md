@@ -36,7 +36,7 @@ grindtarget update
 grindtarget rollback
 ```
 
-Typing just `grindtarget` shows the version and status. To start with a specific skill, use `missile`, `thrown`, `sharp`, `blunt`, `pierce`, or `psi`. After that skill is ready, the rotation returns to the lowest-level unfinished skill.
+Typing just `grindtarget` shows the version and status. Status lists the skill, fatigue, available psi, and what the routine is waiting for. During a healer trip it also shows the current room and next command. To start with a specific skill, use `missile`, `thrown`, `sharp`, `blunt`, `pierce`, or `psi`. After that skill is ready, the rotation returns to the lowest-level unfinished skill.
 
 Disarming is on by default. Use `grindtarget disarm` to toggle it, or add `on` or `off` to set it explicitly. The setting is saved per Mudlet profile.
 
@@ -49,9 +49,9 @@ GrindTarget checks your gear, skill levels, remaining uses, and tactical positio
 - **Melee.** Readies the dagger, club, or spear. With Disarming enabled, it retries disarming until the target is unarmed while Disarming still needs uses and you have at least 3 fatigue. If someone else disarms the selected target, it proceeds to attack.
 - **Psionics.** Psycians and Psions include `psi dart at target` in the rotation and skip disarming during this stage. Psi Dart requires at least 2 fatigue and keeps 1 psi in reserve. A cast that costs 4 psi requires at least 5 psi available. While waiting for psi, GrindTarget checks `health` to catch recovery even if the reported psi value in GMCP stays the same.
 - **Disarm sweep.** After the attack skills are ready, it sweeps the current room if Disarming still has uses left and the toggle is on. It retries failures, skips unarmed targets, and stops when Disarming is ready or the sweep ends.
-- **Fatigue recovery.** It walks from any of the four Training Grounds Target Rooms to the Academy Healer's Shack at 1 fatigue or less. When Disarming is enabled and still needs uses, sharp, blunt, piercing, and the Disarming sweep leave below 4 fatigue. GrindTarget uses `shop heal all` and retries every two seconds if combat blocks healing. When the healer confirms full vitality, it returns to the exact Target Room and resumes practice.
+- **Fatigue recovery.** It walks from any of the four Training Grounds Target Rooms to the Academy Healer's Shack at 1 fatigue or less. When Disarming is enabled and still needs uses, sharp, blunt, piercing, and the Disarming sweep leave below 4 fatigue. GrindTarget uses `shop heal all` and retries every two seconds if combat blocks healing. It retries a blocked route step up to three attempts and reports the room and command if it still fails. When the healer confirms full vitality, it returns to the exact Target Room and resumes practice.
 
-GrindTarget reuses a fresh skill report and keeps the last confirmed tactical range while enough targets remain in that rank. If skill progress stalls or the game reports the target is already dead, it picks another practice target. It stops if you leave the room outside the healer trip, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
+GrindTarget reuses a fresh skill report and checks less often after two reports show progress on the current skill. It checks sooner near completion or when progress stalls. If the selected target dies, it switches to the next target and checks tactical range when needed. It stops if you leave the room outside the healer trip, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
 
 You can change equipment when GrindTarget is between actions, such as while waiting for psi to recover. It checks your inventory again before weapon practice. If a practice command is awaiting a reply or a thrown weapon is on the ground, stop practice before changing equipment.
 
