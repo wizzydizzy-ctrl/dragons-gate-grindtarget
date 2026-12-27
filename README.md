@@ -24,6 +24,7 @@ The installer can replace an older local copy. Stop that older copy first. The i
 ```text
 grindtarget start
 grindtarget start thrown
+grindtarget start psi
 grindtarget stop
 grindtarget status
 grindtarget help
@@ -35,17 +36,19 @@ grindtarget update
 grindtarget rollback
 ```
 
-Typing just `grindtarget` shows the version and status. You can start at any stage with `missile`, `thrown`, `sharp`, `blunt`, or `pierce`.
+Typing just `grindtarget` shows the version and status. To start with a specific skill, use `missile`, `thrown`, `sharp`, `blunt`, `pierce`, or `psi`. After that skill is ready, the rotation returns to the lowest-level unfinished skill.
 
 Disarming is on by default. Use `grindtarget disarm` to toggle it, or add `on` or `off` to set it explicitly. The setting is saved per Mudlet profile.
 
 ## What it does
 
-GrindTarget checks your gear, skill uses, and tactical position. It practices missile, thrown, sharp, blunt, and piercing weapons in order and switches when a skill is ready to train. It holds one rank of distance for ranged practice and moves into the target’s rank for short weapons.
+GrindTarget checks your gear, skill levels, remaining uses, and tactical position. It picks the lowest-level unfinished skill and switches when that skill is ready to train. Ties use missile, thrown, sharp, blunt, piercing, then Psionics. It holds one rank of distance for missile and thrown practice and moves into the target’s rank for short weapons and disarming.
 
 - **Missile.** Nocks a dart, waits for the game’s confirmation, then fires.
 - **Thrown.** Readies the throwing dagger, uses `kill target` to throw it, then retrieves it for the next shot.
 - **Melee.** Readies the dagger, club, or spear. It retries disarming until the target is unarmed while Disarming still needs uses and you have at least 3 fatigue. If someone else disarms the selected target, it proceeds to attack.
+- **Psionics.** Psycians and Psions include `psi dart at target` in the rotation. It tries to disarm first when the toggle is on and you have at least 3 fatigue. It waits when psi runs low.
+- **Disarm sweep.** After the attack skills are ready, it sweeps the current room if Disarming still has uses left and the toggle is on. It retries failures, skips unarmed targets, and stops when Disarming is ready or the sweep ends.
 
 GrindTarget reuses a fresh skill report and keeps the last confirmed tactical range while enough targets remain in that rank. If skill progress stalls or the game reports the target is already dead, it picks another practice target. It stops when you leave the room, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
 

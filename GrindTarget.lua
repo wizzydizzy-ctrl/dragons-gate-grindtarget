@@ -1,11 +1,11 @@
 -- Type grindtarget start inside a Target Room in the practice yard.
--- It checks skill and inventory, then trains Missile, Thrown, Sharp, Blunt, and Piercing.
+-- It trains the lowest-level unfinished weapon skill first, with Psi Dart for Psycians and Psions.
 -- A skill with zero uses remaining is skipped. At the end, train the skills manually.
 -- Carry a blowgun, darts, a throwing dagger, a regular dagger, a club, and a short spear.
 -- A held quiver of darts can stay in the other hand.
 -- Ranged stages train one UD away, and melee stages train in the targets' rank.
 -- Melee disarms each target first while Disarming still needs uses and fatigue is at least 3.
--- grindtarget start [missile|thrown|sharp|blunt|pierce] starts at an optional stage.
+-- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
 
@@ -21,13 +21,16 @@ local stages = {
     { key = "sharp", skill = "sharp weapons", label = "Sharp Weapons", selector = "dagger" },
     { key = "blunt", skill = "blunt weapons", label = "Blunt Weapons", selector = "club" },
     { key = "pierce", skill = "piercing weapons", label = "Piercing Weapons", selector = "spear" },
+    { key = "psi", skill = "psionics", label = "Psionics" },
+    { key = "disarm", skill = "disarming", label = "Disarming" },
 }
+local disarmStage = #stages
 local knownSkills = { disarming = true, ["throw weapons"] = true }
 for _, stage in ipairs(stages) do knownSkills[stage.skill] = true end
 local competingTriggers = { "Hunting", "Grinding", "First Aid", "Looking", "Lay hands" }
 local conflictingCommands = { nock = true, load = true, fire = true, throw = true, get = true, kill = true,
     attack = true, att = true, disarm = true, ready = true, wear = true, remove = true, unready = true,
-    adv = true, advance = true, ret = true, retreat = true }
+    adv = true, advance = true, ret = true, retreat = true, psi = true, psionic = true }
 
 local function say(message)
     echo("\n[GrindTarget] " .. message .. "\n")
@@ -37,6 +40,11 @@ local function state()
     local char = gmcp and gmcp.Char or {}
     local room = gmcp and gmcp.Room and gmcp.Room.Info or {}
     return char.Status or {}, char.Vitals or {}, room
+end
+
+local function canUsePsi(status)
+    local race, class = tostring(status.race or ""):lower(), tostring(status.class or ""):lower()
+    return race == "psycian" or class == "psion"
 end
 
 local function clean(line)
@@ -57,7 +65,7 @@ local function hasWord(name, selector)
 end
 
 local function fits(stage, name)
-    if name:find("%f[%a]broken%f[%A]") or not hasWord(name, stage.selector) then return false end
+    if not stage.selector or name:find("%f[%a]broken%f[%A]") or not hasWord(name, stage.selector) then return false end
     if stage.key == "sharp" then return not name:find("throwing", 1, true) end
     if stage.key == "thrown" then return name:find("throwing", 1, true) ~= nil end
     return true
@@ -138,6 +146,26 @@ local function nextTarget()
     reapTarget()
 end
 
+local function advanceSweep(pending, now)
+    if not pending.targetGone then session.index = session.index + 1 end
+    session.disarmed, session.sweepMove, session.rangeErrors = false, nil, 0
+    session.sweepRecheck = nil
+    complete(now)
+end
+
+local function lowestSkill(active, canPsi)
+    local choice, lowest
+    for index = 1, disarmStage - 1 do
+        local stage = stages[index]
+        local level = active.levels[stage.skill]
+        if (stage.key ~= "psi" or canPsi) and active.skills[stage.skill] and active.skills[stage.skill] > 0
+            and level and (not lowest or level < lowest) then
+            choice, lowest = index, level
+        end
+    end
+    return choice
+end
+
 local function checkCachedRange()
     if not session.rankCount or session.rankCount < 3 or session.index > session.targetCount
         or session.rankCount <= session.targetCount - session.rankCount then
@@ -152,12 +180,14 @@ local function recordSkills(report, now)
         -- The immediate readiness message can arrive before a report finishes.
         if session.skills[label] ~= 0 then readySkill(label, remaining) end
     end
+    for label, level in pairs(report.levels) do session.levels[label] = level end
+    session.disarmAttempts = 0
     session.skillReport, session.skillRequestedAt = nil, nil
     if session.pending and session.pending.kind == "skill" then
         session.scanned = true
         complete(now)
     end
-    if report.stage ~= session.stage or report.rows[stage.skill] == nil then return end
+    if report.stage ~= session.stage or report.rows[stage.skill] == nil or session.stage == disarmStage then return end
     session.scanned = session.scanned or session.skills.disarming ~= nil
     local remaining = session.skills[stage.skill]
     if before == remaining and remaining > 0 then
@@ -173,15 +203,17 @@ end
 
 local function readSkills(line, lower, now)
     if lower:match("^skill%s+remain%s+level$") then
-        session.skillReport = { rows = {}, stage = session.stage, lastLine = now }
+        session.skillReport = { rows = {}, levels = {}, stage = session.stage, lastLine = now }
         return true
     end
     local report = session.skillReport
     if not report then return end
-    local label, left = lower:match("^%*?([%a ]-)%s+(%d+)%s+%d+%s*$")
+    local label, left, level = lower:match("^%*?([%a ]-)%s+(%d+)%s+(%d+)%s*$")
     if label then
         label = label == "throw weapons" and "thrown weapons" or label
-        if knownSkills[label] then report.rows[label] = tonumber(left) end
+        if knownSkills[label] then
+            report.rows[label], report.levels[label] = tonumber(left), tonumber(level)
+        end
         report.lastLine = now
         return true
     end
@@ -253,10 +285,12 @@ end
 
 local function reply(pending, lower, now)
     local kind = pending.kind
-    local targetAction = kind == "fire" or kind == "throw" or kind == "disarm" or kind == "attack"
+    local sweeping = session.stage == disarmStage
+    local targetAction = kind == "fire" or kind == "throw" or kind == "disarm" or kind == "attack" or kind == "psi"
     if targetAction and (lower == "but the practice target is dead!"
         or lower:match("^but the %d+%a+ practice target is dead!$")
         or lower == "you need only to search or strip the dead.") then
+        if sweeping then return advanceSweep(pending, now) end
         nextTarget()
         return complete(now)
     end
@@ -264,15 +298,45 @@ local function reply(pending, lower, now)
     if rangeError or lower:match("^you must advance to that target")
         or lower:match("^you must retreat to that target") or lower:match("^you must move closer to your opponent") then
         session.rangeErrors = session.rangeErrors + 1
+        if sweeping then
+            if session.rangeErrors >= 4 then
+                return GrindTarget.stop("Could not reach " .. targetOrdinal(session.index) .. " to disarm it.")
+            end
+            session.sweepMove = lower:match("^you must (advance) to that target")
+                or lower:match("^you must (retreat) to that target")
+                or (session.rangeErrors % 2 == 1 and "advance" or "retreat")
+            return complete(now)
+        end
         if session.rangeErrors >= 3 then nextTarget() else session.range = nil end
         return complete(now)
     end
     if lower == "i don't see what you are referring to." or lower:match("^i see no .+ in the room") then
         if kind == "recover" then return GrindTarget.stop("Could not recover the throwing dagger. Check the ground.") end
-        if targetAction then
+        if sweeping and targetAction then
+            if pending.targetGone then return advanceSweep(pending, now) end
+            if session.sweepRecheck == session.index then return advanceSweep(pending, now) end
+            -- Recount before skipping an ordinal the game did not find.
+            session.sweepRecheck = session.index
+            session.targetCount, session.rankCount, session.range = nil, nil, nil
+            return complete(now, 0.6)
+        elseif targetAction then
             nextTarget()
             return complete(now)
         end
+    end
+    if kind == "psi" and (lower:match("^you don't have enough psi") or lower:match("^you do not have enough psi")
+        or lower:match("^you have insufficient psi") or lower:match("^you try, but find you don't have enough energy")) then
+        session.requiredPsi = math.max(session.dartCost or 1, (pending.psi or 0) + 1)
+        return complete(now, 5)
+    end
+    if kind == "disarm" and sweeping and (lower:find("don't have enough energy", 1, true)
+        or lower:find("too fatigued", 1, true) or lower:find("too tired", 1, true)) then
+        local _, vitals = state()
+        session.requiredDisarmFatigue = math.max(3, (tonumber(vitals.fatigue) or 0) + 1)
+        if session.requiredDisarmFatigue > (tonumber(vitals.fatigue_max) or math.huge) then
+            return GrindTarget.stop("The game rejected disarm at full fatigue.")
+        end
+        return complete(now, 5)
     end
     if lower:find("too tired", 1, true) or lower:find("too fatigued", 1, true)
         or lower:find("don't have enough energy", 1, true) then
@@ -311,6 +375,7 @@ local function reply(pending, lower, now)
     elseif kind == "disarm" then
         if lower:match("^you successfully disarm .-practice target ")
             or lower == "but the target is not armed!" then
+            if sweeping then return advanceSweep(pending, now) end
             if not pending.targetGone then session.disarmed = true end
             return complete(now)
         end
@@ -327,6 +392,19 @@ local function reply(pending, lower, now)
         end
         if lower:find("no room in your inventory", 1, true) or lower:find("too heavy", 1, true) then
             return GrindTarget.stop("Could not recover the throwing dagger. Check your inventory space.")
+        end
+    end
+    if kind == "psi" then
+        local points = tonumber(lower:match("^you expend (%d+) psi points?%.$"))
+        if points then
+            session.dartCost, session.requiredPsi, session.rangeErrors = points, nil, 0
+            if session.psiBefore == pending.psiReading then
+                session.psiSpent = (session.psiSpent or 0) + points
+            else
+                session.psiBefore, session.psiSpent = pending.psiReading, points
+            end
+            session.attacks, session.hits = session.attacks + 1, session.hits + 1
+            return complete(now, 0.5)
         end
     end
     if (kind == "fire" and lower:match("^you fire your .- at the .-practice target!"))
@@ -379,6 +457,7 @@ local function observe(raw)
         elseif index < session.index then
             session.index = session.index - 1
         end
+        if index <= session.index then session.sweepRecheck = nil end
         if session.targetCount and session.rankCount then
             session.targetCount = math.max(0, session.targetCount - 1)
             -- The death line gives no rank. Allow for losing one from the main group.
@@ -441,10 +520,47 @@ end
 local function finishTactics(pending, now)
     local count, offset, rankCount = roomOffset(pending)
     session.targetCount, session.range, session.rankCount = count, offset, rankCount
-    if count > 0 and session.index > count then session.index, session.disarmed = 1, false end
+    if session.stage ~= disarmStage and count > 0 and session.index > count then
+        session.index, session.disarmed = 1, false
+    end
     if not offset then session.nextTac = now + 2 end
     if count == 0 then session.disarmed = false end
     complete(now)
+end
+
+local function tryDisarm(target, vitals, waitForFatigue)
+    local active = session
+    local fatigue = tonumber(vitals.fatigue)
+    local minimum = active.requiredDisarmFatigue or 3
+    if not fatigue or fatigue < minimum then
+        if waitForFatigue and active.waitingFor ~= "fatigue" then say("Waiting for fatigue to disarm.") end
+        if waitForFatigue then active.waitingFor = "fatigue" end
+        return waitForFatigue
+    end
+    active.requiredDisarmFatigue, active.waitingFor = nil, nil
+    active.disarmAttempts = (active.disarmAttempts or 0) + 1
+    issue("disarm " .. target, "disarm")
+    return true
+end
+
+local function castPsiDart(target, vitals)
+    local active = session
+    local reading = tonumber(vitals.psi)
+    local psi = reading
+    -- The expenditure line can arrive before GMCP updates the displayed balance.
+    if psi and psi == active.psiBefore then
+        psi = math.max(0, psi - active.psiSpent)
+    else
+        active.psiBefore, active.psiSpent = nil, nil
+    end
+    local minimum = active.requiredPsi or active.dartCost or 1
+    if not psi or psi < minimum then
+        if active.waitingFor ~= "psi" then say("Waiting for psi to use Psi Dart.") end
+        active.waitingFor = "psi"
+        return
+    end
+    active.waitingFor = nil
+    issue("psi dart at " .. target, "psi", { psi = psi, psiReading = reading })
 end
 
 local function tick()
@@ -483,31 +599,79 @@ local function tick()
         if not waitingForSkills then issue("skill", "skill") end
         return
     end
+    if active.skills.disarming == nil then
+        return GrindTarget.stop("The skill report did not include Disarming.")
+    end
+    local canPsi = canUsePsi(status)
+    if not active.rotationKnown then
+        for index = 1, disarmStage - 1 do
+            local candidate = stages[index]
+            if (candidate.key ~= "psi" or canPsi) and active.skills[candidate.skill] == nil then
+                return GrindTarget.stop("The skill report did not include " .. candidate.label .. ".")
+            end
+        end
+        active.rotationKnown = true
+    end
     local stage = stages[active.stage]
-    while stage and active.skills[stage.skill] == 0 do
-        say(stage.label .. " ready to train.")
-        active.stage = active.stage + 1
-        stage = stages[active.stage]
+    local nextStage
+    if active.preferredStage and active.skills[stages[active.preferredStage].skill] > 0 then
+        nextStage = active.preferredStage
+    else
+        active.preferredStage = nil
+        nextStage = lowestSkill(active, canPsi)
+    end
+    if not nextStage and disarmEnabled and active.skills.disarming > 0 then nextStage = disarmStage end
+    if not nextStage then
+        if active.skills[stage.skill] == 0 then say(stage.label .. " ready to train.") end
+        return GrindTarget.stop("Practice rotation finished. Train your ready skills before starting again.")
+    end
+    if nextStage ~= active.stage then
+        if active.skills[stage.skill] == 0 then say(stage.label .. " ready to train.") end
+        active.stage, stage = nextStage, stages[nextStage]
         active.disarmed, active.unchanged, active.awaitingHit = false, 0, nil
         active.attacks, active.hits = 0, 0
+        if nextStage == disarmStage then
+            active.index, active.targetCount, active.rankCount, active.range = 1, nil, nil, nil
+            active.sweepMove, active.sweepRecheck, active.waitingFor = nil, nil, nil
+            say("Attack skills ready. Sweeping the room for Disarming.")
+        end
     end
-    if not stage then return GrindTarget.stop("Weapon rotation finished. Train your ready skills before starting again.") end
-    if active.skills[stage.skill] == nil or active.skills.disarming == nil then
-        return GrindTarget.stop("The skill report did not include " .. stage.label .. " and Disarming.")
-    end
-    if active.attacks >= 8 or active.hits >= 3 then
+    if active.attacks >= 8 or active.hits >= 3 or (disarmEnabled and active.skills.disarming > 0
+        and (active.disarmAttempts or 0) >= 8) then
         if not waitingForSkills then issue("skill", "skill") end
         return
     end
-    if not ensureWeapon(stage) then return end
-    if active.range == nil then
+    if stage.selector and not ensureWeapon(stage) then return end
+    if active.stage == disarmStage then
+        if not active.targetCount then return issue("tac", "tac", { ranks = {} }) end
+        if active.index > active.targetCount then
+            if (active.disarmAttempts or 0) > 0 then
+                if not waitingForSkills then issue("skill", "skill") end
+                return
+            end
+            return GrindTarget.stop("Disarm sweep complete. " .. active.skills.disarming .. " uses left. Restart for another sweep.")
+        end
+        local target = targetOrdinal(active.index)
+        if active.sweepMove then
+            local command = active.sweepMove .. " " .. target
+            active.sweepMove = nil
+            return issue(command, "move")
+        end
+        tryDisarm(target, vitals, true)
+        return
+    end
+    local disarm = disarmEnabled and not active.disarmed and active.skills.disarming > 0
+        and (tonumber(vitals.fatigue) or 0) >= 3
+    if active.range == nil and (stage.key ~= "psi" or (active.targetCount or 0) == 0 or disarm) then
         if now >= active.nextTac then issue("tac", "tac", { ranks = {} }) end
         return
     end
-    local desired = stage.ranged and (active.range < 0 and -1 or 1) or 0
-    local adjustment = active.range - desired
-    if adjustment ~= 0 then
-        return issue((adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment), "move")
+    if stage.key ~= "psi" or disarm then
+        local desired = stage.ranged and (active.range < 0 and -1 or 1) or 0
+        local adjustment = active.range - desired
+        if adjustment ~= 0 then
+            return issue((adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment), "move")
+        end
     end
     local target = targetOrdinal(active.index)
     if stage.key == "missile" then
@@ -515,9 +679,10 @@ local function tick()
         else issue("nock dart", "nock") end
     elseif stage.key == "thrown" then
         issue("kill " .. target, "throw")
-    elseif disarmEnabled and not active.disarmed and active.skills.disarming > 0
-        and (tonumber(vitals.fatigue) or 0) >= 3 then
-        issue("disarm " .. target, "disarm")
+    elseif disarm and tryDisarm(target, vitals, false) then
+        return
+    elseif stage.key == "psi" then
+        castPsiDart(target, vitals)
     else
         issue("kill " .. target, "attack")
     end
@@ -539,15 +704,21 @@ local function start(first, previous)
     if other then return say("Stop " .. other .. " before starting.") end
     local stageIndex = 1
     if first ~= "" then
-        for index, stage in ipairs(stages) do if stage.key == first then stageIndex = index end end
-        if stages[stageIndex].key ~= first then return say("Choose missile, thrown, sharp, blunt, or pierce.") end
+        for index = 1, disarmStage - 1 do if stages[index].key == first then stageIndex = index end end
+        if stages[stageIndex].key ~= first then return say("Choose missile, thrown, sharp, blunt, pierce, or psi.") end
+        if first == "psi" and not canUsePsi(status) then return say("Psi Dart practice requires a Psycian or Psion.") end
     end
     local now = getEpoch()
     session = previous or { name = status.name, room = tonumber(room.num), stage = stageIndex, skills = {}, index = 1,
+        preferredStage = first ~= "" and stageIndex or nil,
         readyAt = now, textReadyAt = 0, gmcpReadyAt = 0, nextTac = 0,
         attacks = 0, hits = 0, unchanged = 0, rangeErrors = 0 }
     session.paused, session.handlers = {}, {}
     session.timer, session.trigger, session.sending = nil, nil, nil
+    if not session.levels then
+        session.levels, session.scanned = {}, false
+        if session.skillReport then session.skillReport.levels = {} end
+    end
     if session.pending and session.pending.kind == "skill" and session.pending.lastRow then
         -- An older build stored partial skill rows on the command itself.
         session.pending, session.scanned = nil, false
@@ -612,7 +783,7 @@ function GrindTarget.command(action)
             disarm == 0 and "ready to train" or (tostring(disarm or "unknown") .. " uses left"),
             targetOrdinal(session.index), session.pending and (" Waiting for " .. session.pending.command .. ".") or ""))
     end
-    say("Use grindtarget start [missile|thrown|sharp|blunt|pierce], stop, status, or disarm [on|off].")
+    say("Use grindtarget start [missile|thrown|sharp|blunt|pierce|psi], stop, status, or disarm [on|off].")
 end
 
 _G.GrindTarget = GrindTarget
