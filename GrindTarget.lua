@@ -6,7 +6,7 @@
 -- Ranged stages train one UD away, and melee stages train in the targets' rank.
 -- Sharp, blunt, and piercing practice disarm first while Disarming needs uses and fatigue is at least 3.
 -- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
--- At 1 fatigue or less in the Training Grounds, it visits the healer and returns to the same Target Room.
+-- Visits the Training Grounds healer at 1 fatigue or less, or below 4 while practicing Disarming.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
@@ -132,7 +132,7 @@ local function checkLocation(status, room)
     if roomId == (trip and trip.room or session.room) then return true end
     local pending = session.pending
     if trip and pending and pending.kind == "healWalk" and roomId == pending.destination then
-        trip.room, trip.blocked = roomId, nil
+        trip.room = roomId
         complete(getEpoch())
         return true
     end
@@ -731,11 +731,15 @@ local function tick()
         end
     end
     local fatigue = tonumber(vitals.fatigue)
-    if fatigue and fatigue > 1 then active.healerUsed = false end
-    if fatigue and fatigue <= 1 and targetRooms[active.room] and not active.healerUsed then
+    local practicingDisarm = disarmEnabled and active.skills.disarming > 0
+        and (active.stage == disarmStage or (stage.selector and not stage.ranged))
+    local healAt = practicingDisarm and 3 or 1
+    if fatigue and fatigue > healAt then active.healerUsed = false end
+    if fatigue and fatigue <= healAt and targetRooms[active.room] and not active.healerUsed then
         active.healerUsed = true
         active.healTrip = { room = active.room }
-        say("Fatigue at 1 or less. Walking to the Healer's Shack.")
+        say((practicingDisarm and "Fatigue below 4 while practicing Disarming." or "Fatigue at 1 or less.")
+            .. " Walking to the Healer's Shack.")
         return runHealTrip(active)
     end
     if active.attacks >= 8 or active.hits >= 3 or (disarmEnabled and active.skills.disarming > 0
