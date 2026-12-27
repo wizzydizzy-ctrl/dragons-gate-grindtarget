@@ -221,6 +221,13 @@ end
 
 local function reply(pending, lower, now)
     local kind = pending.kind
+    local targetAction = kind == "fire" or kind == "throw" or kind == "disarm" or kind == "attack"
+    if targetAction and (lower == "but the practice target is dead!"
+        or lower:match("^but the %d+%a+ practice target is dead!$")
+        or lower == "you need only to search or strip the dead.") then
+        nextTarget()
+        return complete(now)
+    end
     local rangeError = lower == "you're too close." or lower:find("too far", 1, true)
     if rangeError or lower:match("^you must advance to that target")
         or lower:match("^you must retreat to that target") or lower:match("^you must move closer to your opponent") then
@@ -230,7 +237,7 @@ local function reply(pending, lower, now)
     end
     if lower == "i don't see what you are referring to." or lower:match("^i see no .+ in the room") then
         if kind == "recover" then return GrindTarget.stop("Could not recover the throwing dagger. Check the ground.") end
-        if kind == "fire" or kind == "throw" or kind == "disarm" or kind == "attack" then
+        if targetAction then
             nextTarget()
             return complete(now)
         end

@@ -42,7 +42,7 @@ GrindTarget checks your gear, skill uses, and tactical position. It practices mi
 - **Thrown.** Readies the throwing dagger, uses `kill target` to throw it, then retrieves it for the next shot.
 - **Melee.** Readies the dagger, club, or spear. It retries disarming until the target is unarmed while Disarming still needs uses.
 
-If skill progress stalls, it tries another practice target. It stops when you leave the room, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
+If skill progress stalls or the game reports the target is already dead, it picks another practice target. It stops when you leave the room, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
 
 ## Update
 
