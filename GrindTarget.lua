@@ -4,12 +4,12 @@
 -- Carry a blowgun, darts, a throwing dagger, a regular dagger, a club, and a short spear.
 -- A held quiver of darts can stay in the other hand.
 -- Ranged stages train one UD away, and melee stages train in the targets' rank.
--- Weapon practice disarms first while Disarming needs uses and fatigue is at least 3.
+-- Sharp, blunt, and piercing practice disarm first while Disarming needs uses and fatigue is at least 3.
 -- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
 -- Visits the Training Grounds healer at 1 fatigue or less, or below 4 while practicing Disarming.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
--- grindtarget disarm [on|off] controls whether weapon practice attempts to disarm.
+-- grindtarget disarm [on|off] controls whether melee attempts to disarm.
 
 if _G.GrindTarget and _G.GrindTarget.isRunning() then _G.GrindTarget.stop("Reloading.") end
 local settings = ...
@@ -879,7 +879,7 @@ local function tick()
     end
     local fatigue = tonumber(vitals.fatigue)
     local practicingDisarm = disarmEnabled and active.skills.disarming > 0
-        and (active.stage == disarmStage or stage.selector ~= nil)
+        and (active.stage == disarmStage or (stage.selector and not stage.ranged))
     local healAt = practicingDisarm and 3 or 1
     if fatigue and fatigue > healAt then active.healerUsed = false end
     if fatigue and fatigue <= healAt and targetRooms[active.room] and not active.healerUsed then
@@ -894,10 +894,7 @@ local function tick()
         if not waitingForSkills then issue("skill", "skill") end
         return
     end
-    local disarmFirst = practicingDisarm and not active.disarmed
-        and (fatigue or 0) >= (active.requiredDisarmFatigue or 3)
-    -- A recovered throwing dagger stays in inventory until disarming is done.
-    if stage.selector and (stage.key ~= "thrown" or not disarmFirst) and not ensureWeapon(stage) then return end
+    if stage.selector and not ensureWeapon(stage) then return end
     if active.stage == disarmStage then
         if not active.targetCount then return issue("tac", "tac", { ranks = {} }) end
         if active.index > active.targetCount then
@@ -929,18 +926,18 @@ local function tick()
         if now >= active.nextTac then issue("tac", "tac", { ranks = {} }) end
         return
     end
-    local desired = stage.ranged and not disarmFirst and (active.range < 0 and -1 or 1) or 0
+    local desired = stage.ranged and (active.range < 0 and -1 or 1) or 0
     local adjustment = active.range - desired
     if adjustment ~= 0 then
         return issue((adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment), "move")
     end
-    if disarmFirst and tryDisarm(target, vitals, false) then
-        return
-    elseif stage.key == "missile" then
+    if stage.key == "missile" then
         if active.loaded then issue("fire " .. target, "fire")
         else issue("nock dart", "nock") end
     elseif stage.key == "thrown" then
         issue("kill " .. target, "throw")
+    elseif disarmEnabled and not active.disarmed and active.skills.disarming > 0 and tryDisarm(target, vitals, false) then
+        return
     else
         issue("kill " .. target, "attack")
     end
