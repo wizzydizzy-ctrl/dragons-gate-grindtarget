@@ -27,12 +27,17 @@ grindtarget start thrown
 grindtarget stop
 grindtarget status
 grindtarget help
+grindtarget disarm
+grindtarget disarm on
+grindtarget disarm off
 grindtarget check
 grindtarget update
 grindtarget rollback
 ```
 
 Typing just `grindtarget` shows the version and status. You can start at any stage with `missile`, `thrown`, `sharp`, `blunt`, or `pierce`.
+
+Disarming is on by default. Use `grindtarget disarm` to toggle it, or add `on` or `off` to set it explicitly. The setting is saved per Mudlet profile.
 
 ## What it does
 
@@ -51,7 +56,7 @@ Use `grindtarget check` to check for a release and `grindtarget update` to insta
 ## Build
 
 ```sh
-python3 build.py 0.1.3 --output dist
+python3 build.py 0.1.6 --output dist
 ```
 
 Attach both Mudlet packages and the manifest to the matching GitHub Release.

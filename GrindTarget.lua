@@ -7,8 +7,12 @@
 -- Melee disarms each target first while Disarming still needs uses and fatigue is at least 3.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
+-- grindtarget disarm [on|off] controls whether melee attempts to disarm.
 
 if _G.GrindTarget and _G.GrindTarget.isRunning() then _G.GrindTarget.stop("Reloading.") end
+local settings = ...
+settings = type(settings) == "table" and settings or {}
+local disarmEnabled = settings.disarmEnabled ~= false
 local GrindTarget = {}
 local session
 local stages = {
@@ -511,7 +515,8 @@ local function tick()
         else issue("nock dart", "nock") end
     elseif stage.key == "thrown" then
         issue("kill " .. target, "throw")
-    elseif not active.disarmed and active.skills.disarming > 0 and (tonumber(vitals.fatigue) or 0) >= 3 then
+    elseif disarmEnabled and not active.disarmed and active.skills.disarming > 0
+        and (tonumber(vitals.fatigue) or 0) >= 3 then
         issue("disarm " .. target, "disarm")
     else
         issue("kill " .. target, "attack")
@@ -589,7 +594,16 @@ function GrindTarget.command(action)
     local first = action:match("^start%s+(%a+)$")
     if first or action == "start" then return start(first or "") end
     if action == "stop" then return GrindTarget.stop() end
+    if action == "disarm" or action == "disarm on" or action == "disarm off" then
+        local enabled = action == "disarm on" or (action == "disarm" and not disarmEnabled)
+        if settings.saveDisarm and not settings.saveDisarm(enabled) then
+            return say("Could not save the disarm setting.")
+        end
+        disarmEnabled = enabled
+        return say("Disarm " .. (enabled and "ON." or "OFF."))
+    end
     if action == "" or action == "status" then
+        say("Disarm " .. (disarmEnabled and "ON." or "OFF."))
         if not session then return say("Stopped. Use grindtarget start inside a Target Room.") end
         local stage = stages[session.stage]
         local disarm = session.skills.disarming
@@ -598,7 +612,7 @@ function GrindTarget.command(action)
             disarm == 0 and "ready to train" or (tostring(disarm or "unknown") .. " uses left"),
             targetOrdinal(session.index), session.pending and (" Waiting for " .. session.pending.command .. ".") or ""))
     end
-    say("Use grindtarget start [missile|thrown|sharp|blunt|pierce], stop, or status.")
+    say("Use grindtarget start [missile|thrown|sharp|blunt|pierce], stop, status, or disarm [on|off].")
 end
 
 _G.GrindTarget = GrindTarget

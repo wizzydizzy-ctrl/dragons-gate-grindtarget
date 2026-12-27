@@ -82,7 +82,25 @@ if not config.version then
 end
 
 if entries[name] then entries[name].dispose() end
-makeEngine()
+local disarmPath = package.directory .. "/disarm.txt"
+local savedDisarm = io.open(disarmPath, "rb")
+local disarmSetting
+if savedDisarm then
+    disarmSetting = savedDisarm:read(4)
+    savedDisarm:close()
+end
+makeEngine({
+    disarmEnabled = disarmSetting ~= "off\n",
+    saveDisarm = function(enabled)
+        if not package.ensureDirectory() then return false end
+        local temporary = disarmPath .. ".tmp"
+        local file = io.open(temporary, "wb")
+        if not file then return false end
+        local wrote = file:write(enabled and "on\n" or "off\n")
+        local closed = file:close()
+        return wrote and closed and os.rename(temporary, disarmPath)
+    end,
+})
 local engine = GrindTarget
 package.isRunning = engine.isRunning
 package.pauseForUpdate = engine.pauseForUpdate
