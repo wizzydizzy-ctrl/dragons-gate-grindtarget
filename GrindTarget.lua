@@ -1,0 +1,538 @@
+-- Type grindtarget start inside a Target Room in the practice yard.
+-- It checks skill and inventory, then trains Missile, Thrown, Sharp, Blunt, and Piercing.
+-- A skill with zero uses remaining is skipped. At the end, train the skills manually.
+-- Carry a blowgun, darts, a throwing dagger, a regular dagger, a club, and a short spear.
+-- A held quiver of darts can stay in the other hand.
+-- Ranged stages train one UD away, and melee stages train in the targets' rank.
+-- Melee disarms each target first while Disarming still needs uses.
+-- grindtarget start [missile|thrown|sharp|blunt|pierce] starts at an optional stage.
+-- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
+
+if _G.GrindTarget and _G.GrindTarget.isRunning() then _G.GrindTarget.stop("Reloading.") end
+local GrindTarget = {}
+local session
+local stages = {
+    { key = "missile", skill = "missile weapons", label = "Missile Weapons", selector = "blowgun", ranged = true },
+    { key = "thrown", skill = "thrown weapons", label = "Thrown Weapons", selector = "throw", ranged = true },
+    { key = "sharp", skill = "sharp weapons", label = "Sharp Weapons", selector = "dagger" },
+    { key = "blunt", skill = "blunt weapons", label = "Blunt Weapons", selector = "club" },
+    { key = "pierce", skill = "piercing weapons", label = "Piercing Weapons", selector = "spear" },
+}
+local knownSkills = { disarming = true, ["throw weapons"] = true }
+for _, stage in ipairs(stages) do knownSkills[stage.skill] = true end
+local competingTriggers = { "Hunting", "Grinding", "First Aid", "Looking", "Lay hands" }
+local conflictingCommands = { nock = true, load = true, fire = true, throw = true, get = true, kill = true,
+    attack = true, att = true, disarm = true, ready = true, wear = true, remove = true, unready = true,
+    adv = true, advance = true, ret = true, retreat = true }
+
+local function say(message)
+    echo("\n[GrindTarget] " .. message .. "\n")
+end
+
+local function state()
+    local char = gmcp and gmcp.Char or {}
+    local room = gmcp and gmcp.Room and gmcp.Room.Info or {}
+    return char.Status or {}, char.Vitals or {}, room
+end
+
+local function clean(line)
+    line = line:match("^[%s%c]*(.-)[%s%c]*$")
+    line = line:gsub("^%[%d+%]%s+%d+/%d+ hp,%s*%d+/%d+ ftg%s*>", ">")
+    return (line:gsub("^>[%s%c]*(%S)", "%1"))
+end
+
+local function itemName(label)
+    return (label:lower():gsub("^an? ", ""):gsub("^some ", ""):gsub("^the ", ""):gsub("%s+$", ""))
+end
+
+local function hasWord(name, selector)
+    for word in name:gmatch("[a-z][a-z'-]*") do
+        if word:sub(1, #selector) == selector then return true end
+    end
+    return false
+end
+
+local function fits(stage, name)
+    if name:find("%f[%a]broken%f[%A]") or not hasWord(name, stage.selector) then return false end
+    if stage.key == "sharp" then return not name:find("throwing", 1, true) end
+    if stage.key == "thrown" then return name:find("throwing", 1, true) ~= nil end
+    return true
+end
+
+function GrindTarget.stop(reason)
+    local active = session
+    if not active then return end
+    session = nil
+    if active.timer then killTimer(active.timer) end
+    if active.trigger then killTrigger(active.trigger) end
+    for _, id in ipairs(active.handlers) do killAnonymousEventHandler(id) end
+    for _, name in ipairs(active.paused) do enableTrigger(name) end
+    say(reason or "Stopped.")
+end
+
+function GrindTarget.isRunning()
+    return session ~= nil
+end
+
+function GrindTarget.pauseForUpdate()
+    local previous = session
+    GrindTarget.stop("Paused to apply the update.")
+    return previous
+end
+
+local function issue(command, kind, details)
+    local now = getEpoch()
+    local pending = details or {}
+    pending.command, pending.kind, pending.deadline = command, kind, now + 10
+    session.pending, session.readyAt = pending, now + 0.4
+    session.sending = true
+    send(command)
+    if session then session.sending = nil end
+end
+
+local function complete(now, seconds)
+    session.pending = nil
+    session.readyAt = math.max(session.readyAt, now + (seconds or 0.25))
+end
+
+local function competingScript()
+    for name, package in pairs(DGCombatPackages and DGCombatPackages.entries or {}) do
+        if name ~= "GrindTarget" and package.isRunning and package.isRunning() then return package.name end
+    end
+    if GrindShield and GrindShield.isRunning and GrindShield.isRunning() then return "GrindShield" end
+    if OldCemeteryHunt and OldCemeteryHunt.running then return "TheHunt" end
+end
+
+local function readRoundtime(vitals, now)
+    local rt = tonumber(vitals.roundtime)
+    if rt ~= nil and rt >= 0 and rt ~= session.roundtime then
+        session.roundtime = rt
+        session.gmcpReadyAt = now + rt + (rt > 0 and 0.2 or 0)
+    end
+end
+
+local function readySkill(name, remaining)
+    name = name == "throw weapons" and "thrown weapons" or name
+    if knownSkills[name] then session.skills[name] = remaining end
+end
+
+local function targetOrdinal(n)
+    if n == 1 then return "target" end
+    local endings = { [1] = "st", [2] = "nd", [3] = "rd" }
+    local suffix = n % 100 >= 11 and n % 100 <= 13 and "th" or endings[n % 10] or "th"
+    return n .. suffix .. " target"
+end
+
+local function reapTarget()
+    session.range, session.targetCount, session.disarmed = nil, nil, false
+    session.rangeErrors, session.unchanged = 0, 0
+    session.attacks, session.hits, session.awaitingHit = 0, 0, nil
+end
+
+local function nextTarget()
+    session.index = session.index % math.max(1, session.targetCount or 1) + 1
+    reapTarget()
+end
+
+local function recordSkills(pending, now)
+    complete(now)
+    local stage = stages[session.stage]
+    local remaining = session.skills[stage.skill]
+    if session.checkUses and remaining and remaining > 0 then
+        if pending.before == remaining and (session.attacks >= 8 or session.hits >= 3) then
+            session.unchanged = session.unchanged + 1
+            if session.unchanged >= 2 then nextTarget() end
+        else
+            session.unchanged = 0
+        end
+    end
+    session.checkUses, session.attacks, session.hits = false, 0, 0
+end
+
+local function roomOffset(pending)
+    local count, distance, largest, tied = 0, nil, 0, false
+    for offset, targets in pairs(pending.ranks) do
+        count = count + targets
+        if targets > largest then
+            distance, largest, tied = offset, targets, false
+        elseif targets == largest then
+            tied = true
+        end
+    end
+    return count, not tied and distance or nil
+end
+
+local function readReport(pending, line, lower, now)
+    if pending.kind == "skill" then
+        local label, left = lower:match("^%*?([%a ]-)%s+(%d+)%s+%d+%s*$")
+        if label and knownSkills[label] then
+            readySkill(label, tonumber(left))
+            pending.lastRow = now
+        end
+        if line == ">" and pending.lastRow then recordSkills(pending, now) end
+    elseif pending.kind == "inventory" then
+        if line == "Items equipped:" then pending.section = "equipped"
+        elseif line == "Items carried:" then pending.section = "carried"
+        elseif pending.section and line:match("^Your inventory totals ") then
+            session.weapon, session.carried = pending.weapon, pending.carried
+            complete(now)
+        elseif pending.section then
+            local label, slot = line:match("^(.-)%s+%[[%d.]+%s+lbs?%]%.?%s*(.*)$")
+            if label and pending.section == "carried" then
+                pending.carried[#pending.carried + 1] = itemName(label .. (slot:find("broken",1,true) and " broken" or ""))
+            elseif label and (slot:find("(right hand)", 1, true) or slot:find("(left hand)", 1, true)
+                or slot:find("(both hands)", 1, true)) then
+                local held = itemName(label .. (slot:find("broken", 1, true) and " broken" or ""))
+                if held:match("^quiver of .-%f[%a]darts?%f[%A]") then return true end
+                if pending.weapon then
+                    GrindTarget.stop("More than one held item besides the dart quiver. Free your weapon hand before starting.")
+                else
+                    pending.weapon = held
+                end
+            end
+        end
+    elseif pending.kind == "tac" then
+        if lower:match("^standing in this rank ") then pending.rank, pending.lastRow = 0, now
+        else
+            local front = lower:match("^standing in front of you at (%d+) uds?,")
+            local back = lower:match("^standing behind you at (%d+) uds?,")
+            if front or back then
+                pending.rank, pending.lastRow = front and tonumber(front) or -tonumber(back), now
+            elseif pending.rank ~= nil then
+                local cleanRoster = lower:gsub("%s+", " ")
+                if cleanRoster:match("^[%a][%a ,'*%-]*$") and not cleanRoster:match("^you ") then
+                    local roster = (pending.rosterTail or "") .. cleanRoster
+                    local _, count = roster:gsub("%f[%a]practice target%f[%A]", "")
+                    pending.rosterTail = roster:match("%f[%a]practice$") and "practice " or nil
+                    if count > 0 then
+                        pending.ranks[pending.rank] = (pending.ranks[pending.rank] or 0) + count
+                        pending.lastRow = now
+                    end
+                end
+            end
+        end
+        if lower:match("^standing ") then pending.rosterTail = nil end
+        if line == ">" and pending.lastRow then pending.finish = true end
+    else
+        return false
+    end
+    return true
+end
+
+local function reply(pending, lower, now)
+    local kind = pending.kind
+    local rangeError = lower == "you're too close." or lower:find("too far", 1, true)
+    if rangeError or lower:match("^you must advance to that target")
+        or lower:match("^you must retreat to that target") or lower:match("^you must move closer to your opponent") then
+        session.rangeErrors = session.rangeErrors + 1
+        if session.rangeErrors >= 3 then nextTarget() else session.range = nil end
+        return complete(now)
+    end
+    if lower == "i don't see what you are referring to." or lower:match("^i see no .+ in the room") then
+        if kind == "recover" then return GrindTarget.stop("Could not recover the throwing dagger. Check the ground.") end
+        if kind == "fire" or kind == "throw" or kind == "disarm" or kind == "attack" then
+            nextTarget()
+            return complete(now)
+        end
+    end
+    if lower:find("too tired", 1, true) or lower:find("too fatigued", 1, true)
+        or lower:find("don't have enough energy", 1, true) then
+        return GrindTarget.stop("Too fatigued to continue. Recover and run grindtarget start.")
+    end
+    if kind == "move" and (lower:match("^you advance ") or lower:match("^you retreat ")) then
+        session.range = nil
+        return complete(now)
+    elseif kind == "unready" and (lower:match("^you return your ") or lower:match("^you sling your ")
+        or lower:match("^you unready your ") or lower:match("^you remove your ")) then
+        if session.carried and session.weapon then table.insert(session.carried, session.weapon) end
+        session.weapon, session.loaded = nil, false
+        return complete(now)
+    elseif kind == "ready" then
+        local weapon = lower:match("^the (.+) is now your ready weapon%.$")
+        if weapon then
+            session.weapon, session.loaded = weapon, false
+            if not fits(stages[session.stage], weapon) then
+                return GrindTarget.stop("The game readied " .. weapon .. ". Check the weapon selectors.")
+            end
+            if session.carried and pending.index then table.remove(session.carried, pending.index) end
+            return complete(now)
+        end
+        if lower:match("^you already have a weapon readied") then
+            return GrindTarget.stop("The game reports another readied weapon. Check your equipment.")
+        end
+    elseif kind == "nock" and (lower == "done." or lower:match("^your .+ is already loaded!$")
+        or lower:match("^you nock ")) then
+        session.loaded = true
+        return complete(now)
+    elseif kind == "fire" and lower:match("^you must load or nock ") then
+        session.loaded = false
+        return complete(now)
+    elseif kind == "throw" and lower:match("^to throw that at an enemy, ready it and attack%.?$") then
+        return GrindTarget.stop("The game rejected the readied throwing weapon. Check your gear.")
+    elseif kind == "disarm" then
+        if lower:match("^you successfully disarm .-practice target ")
+            or lower == "but the target is not armed!" then
+            session.disarmed = true
+            return complete(now)
+        end
+        if lower:match("^you fail to disarm .-practice target!") then return complete(now, 0.5) end
+    elseif kind == "recover" then
+        local pickedUp = lower:match("^you pick up (.+)%.$")
+        if pickedUp then
+            if itemName(pickedUp) ~= session.thrownWeapon then
+                return GrindTarget.stop("Recovered a different item. Check the throwing dagger before restarting.")
+            end
+            if session.carried then table.insert(session.carried, session.thrownWeapon) end
+            session.thrownWeapon = nil
+            return complete(now)
+        end
+        if lower:find("no room in your inventory", 1, true) or lower:find("too heavy", 1, true) then
+            return GrindTarget.stop("Could not recover the throwing dagger. Check your inventory space.")
+        end
+    end
+    if (kind == "fire" and lower:match("^you fire your .- at the .-practice target!"))
+        or (kind == "throw" and lower:match("^you throw your .- at the .-practice target!"))
+        or (kind == "attack" and lower:match("^you .* at the .-practice target!")) then
+        session.loaded, session.rangeErrors = false, 0
+        if kind == "throw" then session.thrownWeapon, session.weapon = session.weapon, nil end
+        session.attacks = session.attacks + 1
+        session.awaitingHit = true
+        return complete(now, 0.5)
+    end
+    if lower:match("^you don't have ") or lower:match("^you do not have ") or lower:match("^you are unable to ") then
+        return GrindTarget.stop(pending.command .. " failed. " .. lower)
+    end
+end
+
+local function observe(raw)
+    if not session then return end
+    local line, now = clean(raw), getEpoch()
+    local lower = line:lower()
+    if lower:find("command queue cleared", 1, true) or lower:find("type-ahead queue full", 1, true) then
+        return GrindTarget.stop("The game queue changed. Run grindtarget start when ready.")
+    end
+    local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
+    if delay then
+        session.textReadyAt = math.max(session.textReadyAt, now + delay + 0.25)
+        if session.pending then session.pending.deadline = math.max(session.pending.deadline, session.textReadyAt + 4) end
+        return
+    end
+    local skill = lower:match("^you now feel prepared to train further in (.-)[.!]$")
+        or lower:match("^you are ready to train your skill in (.-)[.!]$")
+    if skill then readySkill(skill, 0); return end
+    if lower:match("^your .+ just broke!$") then
+        -- Re-read the hand and carried gear before using a spare.
+        session.carried, session.loaded = nil, false
+        session.readyAt = math.max(session.readyAt, now + 0.5)
+        return
+    end
+    local targetNumber, targetChange = lower:match("^the (%d+)%a+ practice target (.+)$")
+    if not targetChange then targetChange = lower:match("^the practice target (.+)$") end
+    if targetChange and targetChange:match("^falls into several pieces") then
+        session.range = nil
+        local index = tonumber(targetNumber) or 1
+        if index <= session.index then
+            session.disarmed = false
+            if index < session.index then session.index = session.index - 1 end
+        end
+    elseif targetChange and targetChange:match("^is knocked back!") and (tonumber(targetNumber) or 1) == session.index then
+        if (session.targetCount or 0) > 1 then nextTarget() else session.range = nil end
+    elseif not session.range and lower:match("^an? practice target just wandered in") then
+        session.nextTac = now
+    end
+    if session.awaitingHit and (lower:match("^the shot ") or lower:match("^the swing ")) then
+        if lower:match("^the shot is ") or lower:match("^the swing is ") then session.hits = session.hits + 1 end
+        session.awaitingHit = nil
+    end
+    local pending = session.pending
+    if pending and not readReport(pending, line, lower, now) then reply(pending, lower, now) end
+end
+
+local function ensureWeapon(stage)
+    if not session.carried then
+        issue("inventory", "inventory", { carried = {} })
+    elseif session.weapon and fits(stage, session.weapon) then
+        return true
+    elseif session.weapon then
+        local selector
+        local name = session.weapon:gsub("^broken%s+", ""):gsub("%s+broken$", "")
+        for _, known in ipairs(stages) do
+            if fits(known, name) then selector = known.selector; break end
+        end
+        if not selector then GrindTarget.stop("Free the weapon hand before starting with " .. session.weapon .. "."); return end
+        issue((selector == "blowgun" and "unready " or "remove ") .. selector, "unready")
+    else
+        local ordinal = 0
+        for index, item in ipairs(session.carried) do
+            if hasWord(item, stage.selector) then
+                ordinal = ordinal + 1
+                if fits(stage, item) then
+                    local selector = ordinal == 1 and stage.selector or ordinal .. " " .. stage.selector
+                    issue("ready " .. selector, "ready", { index = index })
+                    return
+                end
+            end
+        end
+        GrindTarget.stop("No usable " .. stage.selector .. " in carried inventory for " .. stage.label .. ".")
+    end
+end
+
+local function finishTactics(pending, now)
+    local count, offset = roomOffset(pending)
+    session.targetCount, session.range = count, offset
+    if count > 0 and session.index > count then session.index, session.disarmed = 1, false end
+    if not offset then session.nextTac = now + 2 end
+    if count == 0 then session.disarmed = false end
+    complete(now)
+end
+
+local function tick()
+    local active = session
+    if not active then return end
+    local status, vitals, room = state()
+    if status.name ~= active.name or tonumber(room.num) ~= active.room then
+        return GrindTarget.stop("Room or character changed.")
+    end
+    if tonumber(vitals.hp) and tonumber(vitals.hp) <= 0 then return GrindTarget.stop("HP reached zero.") end
+    local other = competingScript()
+    if other then return GrindTarget.stop(other .. " started. GrindTarget stopped.") end
+    local now = getEpoch()
+    readRoundtime(vitals, now)
+    if now < math.max(active.readyAt, active.textReadyAt, active.gmcpReadyAt) then return end
+    local pending = active.pending
+    if pending then
+        if pending.kind == "tac" and (pending.finish or (pending.lastRow and now >= pending.lastRow + 0.6)) then
+            return finishTactics(pending, now)
+        end
+        if pending.kind == "skill" and pending.lastRow and now >= pending.lastRow + 0.6 then
+            return recordSkills(pending, now)
+        end
+        if now >= pending.deadline then
+            return GrindTarget.stop("No confirmed reply to " .. pending.command .. ". Check the log and restart when ready.")
+        end
+        return
+    end
+    if active.thrownWeapon then
+        return issue("get throw", "recover")
+    end
+    if not active.scanned then
+        active.scanned = true
+        return issue("skill", "skill")
+    end
+    local stage = stages[active.stage]
+    while stage and active.skills[stage.skill] == 0 do
+        say(stage.label .. " ready to train.")
+        active.stage = active.stage + 1
+        stage = stages[active.stage]
+        active.checkUses, active.disarmed, active.unchanged, active.awaitingHit = false, false, 0, nil
+        active.attacks, active.hits = 0, 0
+    end
+    if not stage then return GrindTarget.stop("Weapon rotation finished. Train your ready skills before starting again.") end
+    if active.skills[stage.skill] == nil or active.skills.disarming == nil then
+        return GrindTarget.stop("The skill report did not include " .. stage.label .. " and Disarming.")
+    end
+    if active.attacks >= 8 or active.hits >= 3 then
+        active.checkUses = true
+        return issue("skill", "skill", { before = active.skills[stage.skill] })
+    end
+    if not ensureWeapon(stage) then return end
+    if active.range == nil then
+        if now >= active.nextTac then issue("tac", "tac", { ranks = {} }) end
+        return
+    end
+    local desired = stage.ranged and (active.range < 0 and -1 or 1) or 0
+    local adjustment = active.range - desired
+    if adjustment ~= 0 then
+        return issue((adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment), "move")
+    end
+    local target = targetOrdinal(active.index)
+    if stage.key == "missile" then
+        if active.loaded then issue("fire " .. target, "fire")
+        else issue("nock dart", "nock") end
+    elseif stage.key == "thrown" then
+        issue("kill " .. target, "throw")
+    elseif not active.disarmed and active.skills.disarming > 0 then
+        issue("disarm " .. target, "disarm")
+    else
+        issue("kill " .. target, "attack")
+    end
+end
+
+local function start(first, previous)
+    if session then return say("Already running. Use grindtarget status or grindtarget stop.") end
+    local status, vitals, room = state()
+    local zone = (room.name or ""):lower():gsub("%.$", "")
+    if not status.name or not tonumber(room.num) then return say("Wait for character and room GMCP.") end
+    if zone ~= "target room" and zone ~= "practice target room" then
+        return say("Start inside a Target Room. Current room is " .. (room.name or "unknown") .. ".")
+    end
+    if tonumber(vitals.hp) and tonumber(vitals.hp) <= 0 then return say("Your character cannot practice right now.") end
+    if previous and (previous.name ~= status.name or previous.room ~= tonumber(room.num)) then
+        return say("Room or character changed. Use grindtarget start when ready.")
+    end
+    local other = competingScript()
+    if other then return say("Stop " .. other .. " before starting.") end
+    local stageIndex = 1
+    if first ~= "" then
+        for index, stage in ipairs(stages) do if stage.key == first then stageIndex = index end end
+        if stages[stageIndex].key ~= first then return say("Choose missile, thrown, sharp, blunt, or pierce.") end
+    end
+    local now = getEpoch()
+    session = previous or { name = status.name, room = tonumber(room.num), stage = stageIndex, skills = {}, index = 1,
+        readyAt = now, textReadyAt = 0, gmcpReadyAt = 0, nextTac = 0,
+        attacks = 0, hits = 0, unchanged = 0, rangeErrors = 0 }
+    session.paused, session.handlers = {}, {}
+    session.timer, session.trigger, session.sending = nil, nil, nil
+    readRoundtime(vitals, now)
+    for _, name in ipairs(competingTriggers) do
+        if isActive(name, "trigger", true) > 0 then
+            disableTrigger(name)
+            session.paused[#session.paused+1] = name
+        end
+    end
+    for _, event in ipairs({ "sysDisconnectionEvent", "gmcp.Room.Info", "gmcp.Char.Status" }) do
+        local id = registerAnonymousEventHandler(event, function(eventName)
+            if not session then return end
+            local current, _, info = state()
+            if eventName == "sysDisconnectionEvent" or current.name ~= session.name or tonumber(info.num) ~= session.room then
+                GrindTarget.stop(eventName == "sysDisconnectionEvent" and "Disconnected." or "Room or character changed.")
+            end
+        end)
+        session.handlers[#session.handlers+1] = id
+    end
+    session.handlers[#session.handlers+1] = registerAnonymousEventHandler("sysDataSendRequest", function(_, command)
+        if not session or session.sending then return end
+        -- HUD status reports can arrive during practice without changing the tactical rank or weapon.
+        local verb = command:lower():match("^%s*(%a+)")
+        if conflictingCommands[verb] then
+            GrindTarget.stop("Another command sent " .. verb .. ". Stop the other practice loop and run grindtarget start.")
+        end
+    end)
+    session.trigger = tempRegexTrigger([[^(.+)$]], function() observe(matches[2]) end)
+    session.timer = tempTimer(0.25, tick, true)
+    say((previous and "Resumed" or "Started") .. " for " .. status.name .. " at " .. stages[session.stage].label .. ".")
+    tick()
+end
+
+function GrindTarget.resumeAfterUpdate(previous)
+    if previous then return start("", previous) end
+end
+
+function GrindTarget.command(action)
+    action = (action or ""):lower():match("^%s*(.-)%s*$")
+    local first = action:match("^start%s+(%a+)$")
+    if first or action == "start" then return start(first or "") end
+    if action == "stop" then return GrindTarget.stop() end
+    if action == "" or action == "status" then
+        if not session then return say("Stopped. Use grindtarget start inside a Target Room.") end
+        local stage = stages[session.stage]
+        local disarm = session.skills.disarming
+        return say(("%s, %s uses left. Disarming %s. Next target %s.%s"):format(stage.label,
+            tostring(session.skills[stage.skill] or "unknown"),
+            disarm == 0 and "ready to train" or (tostring(disarm or "unknown") .. " uses left"),
+            targetOrdinal(session.index), session.pending and (" Waiting for " .. session.pending.command .. ".") or ""))
+    end
+    say("Use grindtarget start [missile|thrown|sharp|blunt|pierce], stop, or status.")
+end
+
+_G.GrindTarget = GrindTarget
