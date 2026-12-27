@@ -88,6 +88,21 @@ local function fits(stage, name)
     return true
 end
 
+local function weaponBase(name)
+    return (name:gsub("^broken%s+", ""):gsub("^damaged%s+", ""):gsub("%s+broken$", ""))
+end
+
+local function weaponStage(name)
+    local base = weaponBase(name)
+    for _, stage in ipairs(stages) do
+        if fits(stage, base) then return stage end
+    end
+end
+
+local function numberedItem(selector, ordinal)
+    return ordinal == 1 and selector or ordinal .. " " .. selector
+end
+
 function GrindTarget.stop(reason)
     local active = session
     if not active then return end
@@ -222,7 +237,8 @@ local function lowestSkill(active, canPsi)
     for index = 1, disarmStage - 1 do
         local stage = stages[index]
         local level = active.levels[stage.skill]
-        if (stage.key ~= "psi" or canPsi) and active.skills[stage.skill] and active.skills[stage.skill] > 0
+        if (stage.key ~= "psi" or canPsi) and not active.skippedWeapons[stage.key]
+            and active.skills[stage.skill] and active.skills[stage.skill] > 0
             and level and (not lowest or level < lowest) then
             choice, lowest = index, level
         end
@@ -380,6 +396,21 @@ local function reply(pending, lower, now)
         end
         return
     end
+    if kind == "discardWeapon" then
+        local thrown = lower:match("^you throw your (.-) which flies")
+        if thrown then
+            if not thrown:match("^broken%s+") or weaponBase(thrown) ~= pending.weapon then
+                return GrindTarget.stop("The game threw a different item. Check your equipment before restarting.")
+            end
+            session.brokenWeapon, session.carried = nil, nil
+            return complete(now)
+        end
+        if lower:match("^i see no ") or lower:match("^i don't see ")
+            or lower:match("^you don't have ") or lower:match("^you cannot ") then
+            return GrindTarget.stop("Could not throw the broken " .. pending.weapon .. ". " .. lower)
+        end
+        return
+    end
     local sweeping = session.stage == disarmStage
     local targetAction = kind == "fire" or kind == "throw" or kind == "disarm" or kind == "attack" or kind == "psi"
     if targetAction and (lower == "but the practice target is dead!"
@@ -453,6 +484,7 @@ local function reply(pending, lower, now)
                 return GrindTarget.stop("The game readied " .. weapon .. ". Check the weapon selectors.")
             end
             if session.carried and pending.index then table.remove(session.carried, pending.index) end
+            session.replacementName = nil
             return complete(now)
         end
         if lower:match("^you already have a weapon readied") then
@@ -478,7 +510,13 @@ local function reply(pending, lower, now)
     elseif kind == "recover" then
         local pickedUp = lower:match("^you pick up (.+)%.$")
         if pickedUp then
-            if itemName(pickedUp) ~= session.thrownWeapon then
+            local item = itemName(pickedUp)
+            if item:match("^broken%s+") and weaponBase(item) == weaponBase(session.thrownWeapon) then
+                session.brokenWeapon, session.replacementName = weaponBase(item), weaponBase(item)
+                session.thrownWeapon, session.carried = nil, nil
+                return complete(now)
+            end
+            if item ~= session.thrownWeapon then
                 return GrindTarget.stop("Recovered a different item. Check the throwing dagger before restarting.")
             end
             if session.carried then table.insert(session.carried, session.thrownWeapon) end
@@ -544,7 +582,21 @@ local function observe(raw)
         or lower:match("^you are ready to train your skill in (.-)[.!]$")
     if skill then readySkill(skill, 0); return end
     if readSkills(line, lower, now) then return end
-    if lower:match("^your .+ just broke!$") then
+    local broken = lower:match("^your (.+) just broke!$")
+    if broken then
+        broken = weaponBase(itemName(broken))
+        local held = session.weapon or session.thrownWeapon
+        if weaponStage(broken) and (not held or weaponBase(held) == broken) then
+            session.brokenWeapon, session.replacementName = broken, broken
+            local pending = session.pending
+            if session.thrownWeapon and weaponBase(session.thrownWeapon) == broken then
+                session.thrownWeapon = nil
+                if pending and pending.kind == "recover" then complete(now) end
+            elseif pending and (pending.kind == "nock" or pending.kind == "fire" or pending.kind == "throw"
+                or pending.kind == "attack" or pending.kind == "ready") then
+                complete(now)
+            end
+        end
         -- Re-read the hand and carried gear before using a spare.
         session.carried, session.loaded = nil, false
         session.readyAt = math.max(session.readyAt, now + 0.5)
@@ -602,30 +654,78 @@ local function observe(raw)
     if pending and not readReport(pending, line, lower, now) then reply(pending, lower, now) end
 end
 
+local function unreadyWeapon(stage)
+    local verb = stage.key == "missile" and "unready " or "remove "
+    issue(verb .. stage.selector, "unready")
+end
+
+local function recoverBrokenWeapon(active)
+    if not active.carried then
+        issue("inventory", "inventory", { carried = {} })
+        return true
+    end
+    local broken = active.brokenWeapon
+    local stage = weaponStage(broken)
+    local selector = stage.selector
+    -- Remove ambiguity between a carried broken copy and a weapon in hand.
+    if active.weapon and hasWord(active.weapon, selector) then
+        local heldStage = weaponStage(active.weapon)
+        if not heldStage then
+            GrindTarget.stop("Free the weapon hand before throwing the broken " .. broken .. ".")
+            return true
+        end
+        unreadyWeapon(heldStage)
+        return true
+    end
+    local ordinal = 0
+    for _, item in ipairs(active.carried) do
+        if hasWord(item, selector) then
+            ordinal = ordinal + 1
+            if item:find("%f[%a]broken%f[%A]") and weaponBase(item) == broken then
+                issue("throw " .. numberedItem(selector, ordinal), "discardWeapon", { weapon = broken })
+                return true
+            end
+        end
+    end
+    -- A shattered weapon may no longer be carried. Continue with the spare check.
+    active.brokenWeapon = nil
+    return false
+end
+
 local function ensureWeapon(stage)
     if not session.carried then
         issue("inventory", "inventory", { carried = {} })
     elseif session.weapon and fits(stage, session.weapon) then
         return true
     elseif session.weapon then
-        local selector
-        local name = session.weapon:gsub("^broken%s+", ""):gsub("%s+broken$", "")
-        for _, known in ipairs(stages) do
-            if fits(known, name) then selector = known.selector; break end
+        local heldStage = weaponStage(session.weapon)
+        if not heldStage then GrindTarget.stop("Free the weapon hand before starting with " .. session.weapon .. "."); return end
+        if session.weapon:find("%f[%a]broken%f[%A]") then
+            session.brokenWeapon = weaponBase(session.weapon)
+            session.replacementName = session.brokenWeapon
+            recoverBrokenWeapon(session)
+        else
+            unreadyWeapon(heldStage)
         end
-        if not selector then GrindTarget.stop("Free the weapon hand before starting with " .. session.weapon .. "."); return end
-        issue((selector == "blowgun" and "unready " or "remove ") .. selector, "unready")
     else
         local ordinal = 0
+        local spareIndex, spareSelector
         for index, item in ipairs(session.carried) do
             if hasWord(item, stage.selector) then
                 ordinal = ordinal + 1
                 if fits(stage, item) then
-                    local selector = ordinal == 1 and stage.selector or ordinal .. " " .. stage.selector
-                    issue("ready " .. selector, "ready", { index = index })
-                    return
+                    if not spareIndex or weaponBase(item) == session.replacementName then
+                        spareIndex, spareSelector = index, numberedItem(stage.selector, ordinal)
+                    end
+                    if not session.replacementName or weaponBase(item) == session.replacementName then break end
                 end
             end
+        end
+        if spareIndex then return issue("ready " .. spareSelector, "ready", { index = spareIndex }) end
+        if session.replacementName or next(session.skippedWeapons) then
+            session.skippedWeapons[stage.key] = true
+            session.replacementName = nil
+            return say("No usable " .. stage.selector .. " in carried inventory. Skipping " .. stage.label .. ".")
         end
         GrindTarget.stop("No usable " .. stage.selector .. " in carried inventory for " .. stage.label .. ".")
     end
@@ -728,6 +828,7 @@ local function tick()
         return issue("get throw", "recover")
     end
     if active.healTrip then return runHealTrip(active) end
+    if active.brokenWeapon and recoverBrokenWeapon(active) then return end
     if active.skillReport then return end
     local waitingForSkills = active.skillRequestedAt and now < active.skillRequestedAt + 1.25
     if not active.scanned then
@@ -749,15 +850,18 @@ local function tick()
     end
     local stage = stages[active.stage]
     local nextStage
-    if active.preferredStage and active.skills[stages[active.preferredStage].skill] > 0 then
+    local preferred = stages[active.preferredStage]
+    if preferred and not active.skippedWeapons[preferred.key] and active.skills[preferred.skill] > 0 then
         nextStage = active.preferredStage
     else
         active.preferredStage = nil
         nextStage = lowestSkill(active, canPsi)
     end
+    local skippedWeapons = next(active.skippedWeapons) ~= nil
     if not nextStage and disarmEnabled and active.skills.disarming > 0 then nextStage = disarmStage end
     if not nextStage then
         if active.skills[stage.skill] == 0 then say(stage.label .. " ready to train.") end
+        if skippedWeapons then return GrindTarget.stop("No more practice skills with usable gear. Restock and restart.") end
         return GrindTarget.stop("Practice rotation finished. Train your ready skills before starting again.")
     end
     if nextStage ~= active.stage then
@@ -769,7 +873,8 @@ local function tick()
         if nextStage == disarmStage then
             active.index, active.targetCount, active.rankCount, active.range = 1, nil, nil, nil
             active.sweepMove, active.sweepRecheck, active.waitingFor = nil, nil, nil
-            say("Attack skills ready. Sweeping the room for Disarming.")
+            say(skippedWeapons and "Available attack practice complete. Sweeping the room for Disarming."
+                or "Attack skills ready. Sweeping the room for Disarming.")
         end
     end
     local fatigue = tonumber(vitals.fatigue)
@@ -872,6 +977,7 @@ local function start(first, previous)
         attacks = 0, hits = 0, unchanged = 0, rangeErrors = 0 }
     session.paused, session.handlers = {}, {}
     session.timer, session.trigger, session.sending = nil, nil, nil
+    session.skippedWeapons = session.skippedWeapons or {}
     if session.psiBefore and session.psiSpent then
         session.psiReading = session.psiBefore
         session.psiBalance = math.max(0, session.psiBefore - session.psiSpent)
@@ -910,6 +1016,7 @@ local function start(first, previous)
         elseif equipmentCommands[verb] and not session.pending and not session.thrownWeapon then
             -- Refresh the weapon and ammo state before the next weapon action.
             session.carried, session.loaded = nil, false
+            session.skippedWeapons = {}
             session.readyAt = math.max(session.readyAt, getEpoch() + 0.75)
         elseif conflictingCommands[verb] or equipmentCommands[verb] then
             GrindTarget.stop("Another command sent " .. verb .. ". Stop the other practice loop and run grindtarget start.")
@@ -947,6 +1054,7 @@ local function showStatus()
             command or "resume practice"))
         if trip.walkFailures then say(("Movement attempts blocked: %d of %d."):format(trip.walkFailures, walkAttempts)) end
     end
+    if active.brokenWeapon then say("Replacing broken " .. active.brokenWeapon .. ".") end
     if pending then return say("Waiting for the reply to " .. pending.command .. ".") end
     if active.waitingFor == "psi" then return say(("Waiting for at least %d psi."):format(psiMinimum(active))) end
     if active.waitingFor == "dartFatigue" then return say("Waiting for at least 2 fatigue to cast Psi Dart.") end
