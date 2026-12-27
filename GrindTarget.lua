@@ -6,6 +6,7 @@
 -- Ranged stages train one UD away, and melee stages train in the targets' rank.
 -- Sharp, blunt, and piercing practice disarm first while Disarming needs uses and fatigue is at least 3.
 -- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
+-- At 1 fatigue or less in the Training Grounds, it visits the healer and returns to the same Target Room.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
@@ -17,6 +18,18 @@ local disarmEnabled = settings.disarmEnabled ~= false
 local GrindTarget = {}
 local session
 local defaultDartCost = 4
+local healerRoom = 184
+local healerRoute = {
+    [11934] = { "south", 38, "north" },
+    [11935] = { "east", 38, "west" },
+    [9147] = { "north", 38, "south" },
+    [38] = { "go door", 174, "go door" },
+    [174] = { "east", 173, "west" },
+    [173] = { "go arch", 178, "go arch" },
+    [178] = { "north", 179, "south" },
+    [179] = { "west", healerRoom, "east" },
+}
+local targetRooms = { [38] = true, [11934] = true, [11935] = true, [9147] = true }
 local stages = {
     { key = "missile", skill = "missile weapons", label = "Missile Weapons", selector = "blowgun", ranged = true },
     { key = "thrown", skill = "thrown weapons", label = "Thrown Weapons", selector = "throw", ranged = true },
@@ -108,6 +121,48 @@ end
 local function complete(now, seconds)
     session.pending = nil
     session.readyAt = math.max(session.readyAt, now + (seconds or 0.25))
+end
+
+local function checkLocation(status, room)
+    if status.name ~= session.name then
+        GrindTarget.stop("Character changed.")
+        return false
+    end
+    local trip, roomId = session.healTrip, tonumber(room.num)
+    if roomId == (trip and trip.room or session.room) then return true end
+    local pending = session.pending
+    if trip and pending and pending.kind == "healWalk" and roomId == pending.destination then
+        trip.room, trip.blocked = roomId, nil
+        complete(getEpoch())
+        return true
+    end
+    GrindTarget.stop("Room changed unexpectedly.")
+    return false
+end
+
+local function runHealTrip(active)
+    local trip = active.healTrip
+    if trip.returning and trip.room == active.room then
+        active.healTrip = nil
+        active.index, active.disarmed, active.rangeErrors = 1, false, 0
+        active.range, active.targetCount, active.rankCount = nil, nil, nil
+        active.sweepMove, active.sweepRecheck = nil, nil
+        active.nextTac, active.nextPsiCheck, active.waitingFor = 0, nil, nil
+        say("Back in the same Target Room. Resuming practice.")
+        return
+    end
+    if not trip.returning and trip.room == healerRoom then
+        issue("shop heal all", "healShop")
+        return
+    end
+    if trip.returning then
+        local destination = active.room
+        while healerRoute[destination][2] ~= trip.room do destination = healerRoute[destination][2] end
+        issue(healerRoute[destination][3], "healWalk", { destination = destination })
+    else
+        local step = healerRoute[trip.room]
+        issue(step[1], "healWalk", { destination = step[2] })
+    end
 end
 
 local function competingScript()
@@ -288,6 +343,22 @@ end
 
 local function reply(pending, lower, now)
     local kind = pending.kind
+    if kind == "healShop" then
+        if lower == "you are healed and restored to full vitality!" then
+            session.healTrip.returning = true
+            session.psiReading, session.psiBalance = nil, nil
+            return complete(now)
+        end
+        if lower == "you cannot do that while in combat!" then return complete(now, 2) end
+        return
+    end
+    if kind == "healWalk" then
+        if lower == "you cannot move in that direction." then
+            return GrindTarget.stop("Healer route blocked on " .. pending.command .. ".")
+        end
+        if lower:find("while in combat", 1, true) then return complete(now, 2) end
+        return
+    end
     local sweeping = session.stage == disarmStage
     local targetAction = kind == "fire" or kind == "throw" or kind == "disarm" or kind == "attack" or kind == "psi"
     if targetAction and (lower == "but the practice target is dead!"
@@ -590,9 +661,7 @@ local function tick()
     local active = session
     if not active then return end
     local status, vitals, room = state()
-    if status.name ~= active.name or tonumber(room.num) ~= active.room then
-        return GrindTarget.stop("Room or character changed.")
-    end
+    if not checkLocation(status, room) then return end
     if tonumber(vitals.hp) and tonumber(vitals.hp) <= 0 then return GrindTarget.stop("HP reached zero.") end
     local other = competingScript()
     if other then return GrindTarget.stop(other .. " started. GrindTarget stopped.") end
@@ -617,6 +686,7 @@ local function tick()
     if active.thrownWeapon then
         return issue("get throw", "recover")
     end
+    if active.healTrip then return runHealTrip(active) end
     if active.skillReport then return end
     local waitingForSkills = active.skillRequestedAt and now < active.skillRequestedAt + 1.25
     if not active.scanned then
@@ -659,6 +729,14 @@ local function tick()
             active.sweepMove, active.sweepRecheck, active.waitingFor = nil, nil, nil
             say("Attack skills ready. Sweeping the room for Disarming.")
         end
+    end
+    local fatigue = tonumber(vitals.fatigue)
+    if fatigue and fatigue > 1 then active.healerUsed = false end
+    if fatigue and fatigue <= 1 and targetRooms[active.room] and not active.healerUsed then
+        active.healerUsed = true
+        active.healTrip = { room = active.room }
+        say("Fatigue at 1 or less. Walking to the Healer's Shack.")
+        return runHealTrip(active)
     end
     if active.attacks >= 8 or active.hits >= 3 or (disarmEnabled and active.skills.disarming > 0
         and (active.disarmAttempts or 0) >= 8) then
@@ -719,12 +797,19 @@ local function start(first, previous)
     local status, vitals, room = state()
     local zone = (room.name or ""):lower():gsub("%.$", "")
     if not status.name or not tonumber(room.num) then return say("Wait for character and room GMCP.") end
-    if zone ~= "target room" and zone ~= "practice target room" then
+    if not (previous and previous.healTrip) and zone ~= "target room" and zone ~= "practice target room" then
         return say("Start inside a Target Room. Current room is " .. (room.name or "unknown") .. ".")
     end
     if tonumber(vitals.hp) and tonumber(vitals.hp) <= 0 then return say("Your character cannot practice right now.") end
-    if previous and (previous.name ~= status.name or previous.room ~= tonumber(room.num)) then
-        return say("Room or character changed. Use grindtarget start when ready.")
+    if previous then
+        local actualRoom = tonumber(room.num)
+        local trip = previous.healTrip
+        local expectedRoom = trip and trip.room or previous.room
+        local pending = previous.pending
+        if previous.name ~= status.name or (actualRoom ~= expectedRoom and not (trip and pending
+            and pending.kind == "healWalk" and actualRoom == pending.destination)) then
+            return say("Room or character changed. Use grindtarget start when ready.")
+        end
     end
     local other = competingScript()
     if other then return say("Stop " .. other .. " before starting.") end
@@ -764,10 +849,9 @@ local function start(first, previous)
     for _, event in ipairs({ "sysDisconnectionEvent", "gmcp.Room.Info", "gmcp.Char.Status" }) do
         local id = registerAnonymousEventHandler(event, function(eventName)
             if not session then return end
+            if eventName == "sysDisconnectionEvent" then return GrindTarget.stop("Disconnected.") end
             local current, _, info = state()
-            if eventName == "sysDisconnectionEvent" or current.name ~= session.name or tonumber(info.num) ~= session.room then
-                GrindTarget.stop(eventName == "sysDisconnectionEvent" and "Disconnected." or "Room or character changed.")
-            end
+            checkLocation(current, info)
         end)
         session.handlers[#session.handlers+1] = id
     end
@@ -811,6 +895,10 @@ function GrindTarget.command(action)
     if action == "" or action == "status" then
         say("Disarm " .. (disarmEnabled and "ON." or "OFF."))
         if not session then return say("Stopped. Use grindtarget start inside a Target Room.") end
+        if session.healTrip then
+            return say(session.healTrip.returning and "Returning to the Target Room."
+                or "Recovering fatigue at the Healer's Shack.")
+        end
         local stage = stages[session.stage]
         local disarm = session.skills.disarming
         return say(("%s, %s uses left. Disarming %s. Next target %s.%s"):format(stage.label,
