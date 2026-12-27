@@ -5,7 +5,7 @@
 -- A held quiver of darts can stay in the other hand.
 -- Ranged stages train one UD away, and melee stages train in the targets' rank.
 -- Melee disarms each target first while Disarming still needs uses and fatigue is at least 3.
--- Psi Dart waits until you have at least 2 fatigue and enough psi.
+-- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
@@ -16,6 +16,7 @@ settings = type(settings) == "table" and settings or {}
 local disarmEnabled = settings.disarmEnabled ~= false
 local GrindTarget = {}
 local session
+local defaultDartCost = 4
 local stages = {
     { key = "missile", skill = "missile weapons", label = "Missile Weapons", selector = "blowgun", ranged = true },
     { key = "thrown", skill = "thrown weapons", label = "Thrown Weapons", selector = "throw", ranged = true },
@@ -328,7 +329,7 @@ local function reply(pending, lower, now)
     end
     if kind == "psi" and (lower:match("^you don't have enough psi") or lower:match("^you do not have enough psi")
         or lower:match("^you have insufficient psi") or lower:match("^you try, but find you don't have enough energy")) then
-        session.requiredPsi = math.max(session.dartCost or 1, (pending.psi or 0) + 1)
+        session.requiredPsi = math.max(session.dartCost or defaultDartCost, (pending.psi or 0) + 1)
         return complete(now, 5)
     end
     if kind == "disarm" and sweeping and (lower:find("don't have enough energy", 1, true)
@@ -407,11 +408,8 @@ local function reply(pending, lower, now)
         local points = tonumber(lower:match("^you expend (%d+) psi points?%.$"))
         if points then
             session.dartCost, session.requiredPsi, session.rangeErrors = points, nil, 0
-            if session.psiBefore == pending.psiReading then
-                session.psiSpent = (session.psiSpent or 0) + points
-            else
-                session.psiBefore, session.psiSpent = pending.psiReading, points
-            end
+            session.psiReading = pending.psiReading
+            session.psiBalance = math.max(0, pending.psi - points)
             session.attacks, session.hits = session.attacks + 1, session.hits + 1
             return complete(now, 0.5)
         end
@@ -441,6 +439,13 @@ local function observe(raw)
     if delay then
         session.textReadyAt = math.max(session.textReadyAt, now + delay + 0.25)
         if session.pending then session.pending.deadline = math.max(session.pending.deadline, session.textReadyAt + 4) end
+        return
+    end
+    local psi = tonumber(lower:match("^hp:%s*%d+%s*/%s*%d+%s+ftg:%s*%d+%s*/%s*%d+%s+psi:%s*(%d+)%s*/%s*%d+$"))
+    if psi then
+        local _, vitals = state()
+        session.psiReading, session.psiBalance = tonumber(vitals.psi), psi
+        if session.pending and session.pending.kind == "psiHealth" then complete(now) end
         return
     end
     local skill = lower:match("^you now feel prepared to train further in (.-)[.!]$")
@@ -552,7 +557,7 @@ local function tryDisarm(target, vitals, waitForFatigue)
     return true
 end
 
-local function castPsiDart(target, vitals)
+local function castPsiDart(target, vitals, now)
     local active = session
     local fatigue = tonumber(vitals.fatigue)
     if not fatigue or fatigue < 2 then
@@ -561,17 +566,20 @@ local function castPsiDart(target, vitals)
         return
     end
     local reading = tonumber(vitals.psi)
-    local psi = reading
     -- The expenditure line can arrive before GMCP updates the displayed balance.
-    if psi and psi == active.psiBefore then
-        psi = math.max(0, psi - active.psiSpent)
-    else
-        active.psiBefore, active.psiSpent = nil, nil
+    if reading ~= active.psiReading then
+        active.psiReading, active.psiBalance = reading, reading
     end
-    local minimum = active.requiredPsi or active.dartCost or 1
+    local psi = active.psiBalance
+    local minimum = math.max(active.dartCost or defaultDartCost, active.requiredPsi or 0) + 1
     if not psi or psi < minimum then
-        if active.waitingFor ~= "psi" then say("Waiting for psi to use Psi Dart.") end
+        if active.waitingFor ~= "psi" then say("Waiting for psi to use Psi Dart (need " .. minimum .. ").") end
         active.waitingFor = "psi"
+        -- GMCP can repeat the same value even after psi has recovered.
+        if now >= (active.nextPsiCheck or 0) then
+            active.nextPsiCheck = now + 12
+            issue("health", "psiHealth")
+        end
         return
     end
     active.waitingFor = nil
@@ -601,6 +609,7 @@ local function tick()
             return finishTactics(pending, now)
         end
         if now >= pending.deadline then
+            if pending.kind == "psiHealth" then return complete(now) end
             return GrindTarget.stop("No confirmed reply to " .. pending.command .. ". Check the log and restart when ready.")
         end
         return
@@ -697,7 +706,7 @@ local function tick()
     elseif disarm and tryDisarm(target, vitals, false) then
         return
     elseif stage.key == "psi" then
-        castPsiDart(target, vitals)
+        castPsiDart(target, vitals, now)
     else
         issue("kill " .. target, "attack")
     end
@@ -730,6 +739,11 @@ local function start(first, previous)
         attacks = 0, hits = 0, unchanged = 0, rangeErrors = 0 }
     session.paused, session.handlers = {}, {}
     session.timer, session.trigger, session.sending = nil, nil, nil
+    if session.psiBefore and session.psiSpent then
+        session.psiReading = session.psiBefore
+        session.psiBalance = math.max(0, session.psiBefore - session.psiSpent)
+        session.psiBefore, session.psiSpent = nil, nil
+    end
     if not session.levels then
         session.levels, session.scanned = {}, false
         if session.skillReport then session.skillReport.levels = {} end
