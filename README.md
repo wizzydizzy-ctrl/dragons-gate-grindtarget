@@ -47,7 +47,7 @@ GrindTarget checks your gear, skill levels, remaining uses, and tactical positio
 - **Missile.** Nocks a dart, waits for the game’s confirmation, then fires.
 - **Thrown.** Readies the throwing dagger, uses `kill target` to throw it, then retrieves it for the next shot.
 - **Melee.** Readies the dagger, club, or spear. It retries disarming until the target is unarmed while Disarming still needs uses and you have at least 3 fatigue. If someone else disarms the selected target, it proceeds to attack.
-- **Psionics.** Psycians and Psions include `psi dart at target` in the rotation. It tries to disarm first when the toggle is on and you have at least 3 fatigue. It waits when psi runs low.
+- **Psionics.** Psycians and Psions include `psi dart at target` in the rotation. It tries to disarm first when the toggle is on and you have at least 3 fatigue. Psi Dart waits for at least 2 fatigue and enough psi.
 - **Disarm sweep.** After the attack skills are ready, it sweeps the current room if Disarming still has uses left and the toggle is on. It retries failures, skips unarmed targets, and stops when Disarming is ready or the sweep ends.
 
 GrindTarget reuses a fresh skill report and keeps the last confirmed tactical range while enough targets remain in that rank. If skill progress stalls or the game reports the target is already dead, it picks another practice target. It stops when you leave the room, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.

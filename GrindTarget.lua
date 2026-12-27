@@ -5,6 +5,7 @@
 -- A held quiver of darts can stay in the other hand.
 -- Ranged stages train one UD away, and melee stages train in the targets' rank.
 -- Melee disarms each target first while Disarming still needs uses and fatigue is at least 3.
+-- Psi Dart waits until you have at least 2 fatigue and enough psi.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
@@ -395,6 +396,9 @@ local function reply(pending, lower, now)
         end
     end
     if kind == "psi" then
+        if lower == "you just don't have the energy for that!" then
+            return complete(now, 2)
+        end
         if lower == "you fail to focus your concentration properly." then
             session.attacks = session.attacks + 1
             return complete(now, 1)
@@ -549,6 +553,12 @@ end
 
 local function castPsiDart(target, vitals)
     local active = session
+    local fatigue = tonumber(vitals.fatigue)
+    if not fatigue or fatigue < 2 then
+        if active.waitingFor ~= "dartFatigue" then say("Waiting for at least 2 fatigue to use Psi Dart.") end
+        active.waitingFor = "dartFatigue"
+        return
+    end
     local reading = tonumber(vitals.psi)
     local psi = reading
     -- The expenditure line can arrive before GMCP updates the displayed balance.
