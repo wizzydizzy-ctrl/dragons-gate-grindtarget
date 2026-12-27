@@ -52,6 +52,8 @@ GrindTarget checks your gear, skill levels, remaining uses, and tactical positio
 
 GrindTarget reuses a fresh skill report and keeps the last confirmed tactical range while enough targets remain in that rank. If skill progress stalls or the game reports the target is already dead, it picks another practice target. It stops when you leave the room, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
 
+You can change equipment when GrindTarget is between actions, such as while waiting for psi to recover. It checks your inventory again before weapon practice. If a practice command is awaiting a reply or a thrown weapon is on the ground, stop practice before changing equipment.
+
 ## Update
 
 Use `grindtarget check` to check for a release and `grindtarget update` to install it. The updater verifies the download before replacing the package. If you update during practice, it resumes the session when the character and room still match. Stop practice before running `grindtarget rollback` to restore the previous verified release.

@@ -29,8 +29,9 @@ local disarmStage = #stages
 local knownSkills = { disarming = true, ["throw weapons"] = true }
 for _, stage in ipairs(stages) do knownSkills[stage.skill] = true end
 local competingTriggers = { "Hunting", "Grinding", "First Aid", "Looking", "Lay hands" }
+local equipmentCommands = { ready = true, wear = true, remove = true, unready = true }
 local conflictingCommands = { nock = true, load = true, fire = true, throw = true, get = true, kill = true,
-    attack = true, att = true, disarm = true, ready = true, wear = true, remove = true, unready = true,
+    attack = true, att = true, disarm = true,
     adv = true, advance = true, ret = true, retreat = true, psi = true, psionic = true }
 
 local function say(message)
@@ -760,7 +761,11 @@ local function start(first, previous)
         local verb = command:lower():match("^%s*(%a+)")
         if verb == "skill" or verb == "skills" then
             session.skillRequestedAt = getEpoch()
-        elseif conflictingCommands[verb] then
+        elseif equipmentCommands[verb] and not session.pending and not session.thrownWeapon then
+            -- Refresh the weapon and ammo state before the next weapon action.
+            session.carried, session.loaded = nil, false
+            session.readyAt = math.max(session.readyAt, getEpoch() + 0.75)
+        elseif conflictingCommands[verb] or equipmentCommands[verb] then
             GrindTarget.stop("Another command sent " .. verb .. ". Stop the other practice loop and run grindtarget start.")
         end
     end)
