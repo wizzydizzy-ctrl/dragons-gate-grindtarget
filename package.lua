@@ -82,24 +82,31 @@ if not config.version then
 end
 
 if entries[name] then entries[name].dispose() end
-local disarmPath = package.directory .. "/disarm.txt"
-local savedDisarm = io.open(disarmPath, "rb")
-local disarmSetting
-if savedDisarm then
-    disarmSetting = savedDisarm:read(4)
-    savedDisarm:close()
+local function readToggle(path)
+    local file = io.open(path, "rb")
+    if not file then return true end
+    local saved = file:read(4)
+    file:close()
+    return saved ~= "off\n"
 end
+
+local function saveToggle(path, enabled)
+    if not package.ensureDirectory() then return false end
+    local temporary = path .. ".tmp"
+    local file = io.open(temporary, "wb")
+    if not file then return false end
+    local wrote = file:write(enabled and "on\n" or "off\n")
+    local closed = file:close()
+    return wrote and closed and os.rename(temporary, path)
+end
+
+local disarmPath = package.directory .. "/disarm.txt"
+local psiPath = package.directory .. "/psi-followup.txt"
 makeEngine({
-    disarmEnabled = disarmSetting ~= "off\n",
-    saveDisarm = function(enabled)
-        if not package.ensureDirectory() then return false end
-        local temporary = disarmPath .. ".tmp"
-        local file = io.open(temporary, "wb")
-        if not file then return false end
-        local wrote = file:write(enabled and "on\n" or "off\n")
-        local closed = file:close()
-        return wrote and closed and os.rename(temporary, disarmPath)
-    end,
+    disarmEnabled = readToggle(disarmPath),
+    saveDisarm = function(enabled) return saveToggle(disarmPath, enabled) end,
+    psiFollowupEnabled = readToggle(psiPath),
+    savePsiFollowup = function(enabled) return saveToggle(psiPath, enabled) end,
 })
 local engine = GrindTarget
 package.isRunning = engine.isRunning

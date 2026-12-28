@@ -13,11 +13,13 @@
 -- grindtarget train visits the Academy Training Center, runs DGHUD trainall, and resumes practice.
 -- grindtarget toggles the routine. grindtarget status reports progress.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
+-- grindtarget psi [on|off] controls Psi Dart between weapon attacks.
 
 if _G.GrindTarget and _G.GrindTarget.isRunning() then _G.GrindTarget.stop("Reloading.") end
 local settings = ...
 settings = type(settings) == "table" and settings or {}
 local disarmEnabled = settings.disarmEnabled ~= false
+local psiFollowupEnabled = settings.psiFollowupEnabled ~= false
 local GrindTarget = {}
 local session
 local defaultDartCost = 4
@@ -881,7 +883,7 @@ local function reply(pending, lower, now)
         or (kind == "attack" and lower:match("^you .* at the .-practice target!")) then
         session.lastCombatAt = now
         session.loaded, session.rangeErrors = false, 0
-        session.psiFollowup = true
+        session.psiFollowup = psiFollowupEnabled
         if kind == "throw" then session.thrownWeapon, session.weapon = session.weapon, nil end
         session.attacks = session.attacks + 1
         session.awaitingHit = true
@@ -1367,7 +1369,8 @@ local function tick()
         return
     end
     if active.psiFollowup and stage.key ~= "psi" then
-        if stage.selector and canPsi and active.skills.psionics > 0 and castPsiDart("target", vitals, now, true) then return end
+        if psiFollowupEnabled and stage.selector and canPsi and active.skills.psionics > 0
+            and castPsiDart("target", vitals, now, true) then return end
         active.psiFollowup = nil
     end
     if stage.selector and not ensureWeapon(stage) then return end
@@ -1509,6 +1512,8 @@ end
 
 local function showStatus()
     say("Disarm " .. (disarmEnabled and "ON." or "OFF."))
+    local status = state()
+    if canUsePsi(status) then say("Psi Dart between attacks " .. (psiFollowupEnabled and "ON." or "OFF.")) end
     local active = session
     if not active then return say("Stopped. Use grindtarget start inside a Target Room.") end
     local _, vitals = state()
@@ -1580,8 +1585,19 @@ function GrindTarget.command(action)
         disarmEnabled = enabled
         return say("Disarm " .. (enabled and "ON." or "OFF."))
     end
+    if action == "psi" or action == "psi on" or action == "psi off" then
+        local status = state()
+        if not canUsePsi(status) then return say("Psi Dart between attacks is available to Psycians and Psions.") end
+        local enabled = action == "psi on" or (action == "psi" and not psiFollowupEnabled)
+        if settings.savePsiFollowup and not settings.savePsiFollowup(enabled) then
+            return say("Could not save the Psi Dart setting.")
+        end
+        psiFollowupEnabled = enabled
+        if session and not enabled then session.psiFollowup = nil end
+        return say("Psi Dart between attacks " .. (enabled and "ON." or "OFF."))
+    end
     if action == "status" then return showStatus() end
-    say("grindtarget toggles the session. Use grindtarget start [missile|thrown|sharp|blunt|pierce|psi], train, stop, status, or disarm [on|off].")
+    say("grindtarget toggles the session. Use grindtarget start [missile|thrown|sharp|blunt|pierce|psi], train, stop, status, disarm [on|off], or psi [on|off].")
 end
 
 _G.GrindTarget = GrindTarget

@@ -33,6 +33,9 @@ grindtarget help
 grindtarget disarm
 grindtarget disarm on
 grindtarget disarm off
+grindtarget psi
+grindtarget psi on
+grindtarget psi off
 grindtarget check
 grindtarget update
 grindtarget rollback
@@ -41,6 +44,8 @@ grindtarget rollback
 Type `grindtarget` to start or stop. Use `grindtarget status` to see the version and current progress. Status lists the skill, fatigue, available psi, and what the routine is waiting for. During a healer trip it also shows the current room and next command. To start with a specific skill, use `missile`, `thrown`, `sharp`, `blunt`, `pierce`, or `psi`. After that skill is ready, the rotation returns to the lowest-level unfinished skill.
 
 Disarming is on by default. Use `grindtarget disarm` to toggle it, or add `on` or `off` to set it explicitly. The setting is saved per Mudlet profile.
+
+Psi Dart between weapon attacks is on by default for Psycians and Psions. Use `grindtarget psi` to toggle it, or add `on` or `off` to set it explicitly. The setting is saved per Mudlet profile and applies during weapon practice. The dedicated Psionics stage remains available with `grindtarget start psi`.
 
 `grindtarget train` works from any Training Grounds Target Room. It finishes the current practice action and walks to the Academy Training Center. It runs DGHUD's `trainall` on arrival once 35 seconds have elapsed since the last practice combat action it saw. The walk counts toward the wait. Enable `trainall` in the HUD first. If combat blocks training, it retries every five seconds. Once the batch finishes, it returns to the same Target Room, refreshes skills, and starts practice. If the game sends your character to the menu for a training wait, re-enter on that character when training is over to continue the return trip. `grindtarget stop` cancels the trip and any training commands still queued locally.
 
@@ -52,7 +57,7 @@ GrindTarget checks your gear, skill levels, and remaining uses. It picks the low
 - **Thrown.** Readies the throwing dagger, uses `kill target` to throw it, then retrieves it for the next shot.
 - **Melee.** Readies the dagger, club, or spear. While Disarming needs uses and is enabled, it keeps trying to disarm the first target. Once the game confirms that target is unarmed, it attacks the same target. This includes a disarm by another player.
 - **Psionics.** Psycians and Psions include `psi dart at target` in the rotation and skip disarming during this stage. Psi Dart requires at least 2 fatigue and keeps 1 psi in reserve. A cast that costs 4 psi requires at least 5 psi available. While waiting for psi, GrindTarget checks `health` to catch recovery even if the reported psi value in GMCP stays the same.
-- **Psi Dart between weapon attacks.** While Psionics has uses left, Psycians and Psions cast one Psi Dart after each weapon attack. GrindTarget waits for roundtime, retrieves a thrown dagger first, and continues weapon practice if the follow-up cast is unavailable.
+- **Psi Dart between weapon attacks.** With `grindtarget psi on` and Psionics uses left, Psycians and Psions cast one Psi Dart after each weapon attack. GrindTarget waits for roundtime, retrieves a thrown dagger first, and continues weapon practice if the follow-up cast is unavailable.
 - **Disarm sweep.** After the attack skills are ready, it sweeps the current room if Disarming still has uses left and the toggle is on. It retries failures, skips unarmed targets, and stops when Disarming is ready or the sweep ends.
 - **Weapon recovery.** GrindTarget throws a confirmed broken weapon and equips a carried spare. If it cannot retrieve a throwing dagger, it also checks for a spare. When no usable weapon of that type remains in the Training Grounds, it walks to the Academy Supply Depot, checks the current stock, and buys two replacements one at a time. It returns to the original Target Room and resumes. If the shop is out of stock, it returns and skips that skill if no usable copy is available.
 - **Fatigue recovery.** At 4 fatigue or less in any practice stage, GrindTarget walks from its Training Grounds Target Room to the Academy Healer's Shack. It sends `shop heal all` on arrival once 35 seconds have elapsed since the last practice combat action it saw. Travel counts toward the wait. If combat still blocks healing, it retries every two seconds. It retries a blocked route step up to three attempts and reports the room and command if it still fails. When the healer confirms full vitality, it returns to the exact Target Room and resumes practice.
