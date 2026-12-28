@@ -21,6 +21,7 @@ local session
 local defaultDartCost = 4
 local walkAttempts = 3
 local healerRoom = 184
+local healerCombatWait = 22
 local supplyRoom = 5130
 local academyRoute = {
     [11934] = { "south", 38, "north" },
@@ -229,11 +230,13 @@ local function runTrip(active)
         active.index, active.disarmed, active.rangeErrors = 1, false, 0
         active.targetCount, active.rangeCheck, active.rangeMove, active.rangeMoveTarget = nil, nil, nil, nil
         active.sweepRecheck, active.nextPsiCheck, active.waitingFor = nil, nil, nil
+        active.lastCombatAt = nil
         active.progressReports = 0
         say("Back in the same Target Room. Resuming practice.")
         return
     end
     local command, kind, destination = nextTripCommand(active)
+    if kind == "healShop" and trip.healAfter and getEpoch() < trip.healAfter then return end
     issue(command, kind, { destination = destination })
 end
 
@@ -496,6 +499,10 @@ local function reply(pending, lower, now)
         if lower == "you are healed and restored to full vitality!" then
             session.trip.returning = true
             session.psiReading, session.psiBalance = nil, nil
+            if session.trip.healAfter then
+                say(("Shop heal confirmed %.1f seconds after the last practice combat action.")
+                    :format(now - session.trip.healAfter + healerCombatWait))
+            end
             return complete(now)
         end
         if lower == "you cannot do that while in combat!" then return complete(now, 2) end
@@ -669,7 +676,9 @@ local function reply(pending, lower, now)
         return GrindTarget.stop("The game rejected the readied throwing weapon. Check your gear.")
     elseif kind == "disarm" then
         local failed = lower:match("^you fail to disarm .-practice target!")
-        if lower:match("^you successfully disarm .-practice target ") or lower == "but the target is not armed!"
+        local succeeded = lower:match("^you successfully disarm .-practice target ")
+        if succeeded or failed then session.lastCombatAt = now end
+        if succeeded or lower == "but the target is not armed!"
             or (failed and pending.targetDisarmed and not pending.targetGone) then
             if sweeping then return advanceSweep(pending, now) end
             if not pending.firstTargetGone then session.disarmed = true end
@@ -711,6 +720,7 @@ local function reply(pending, lower, now)
         end
         local points = tonumber(lower:match("^you expend (%d+) psi points?%.$"))
         if points then
+            session.lastCombatAt = now
             session.dartCost, session.requiredPsi, session.rangeErrors = points, nil, 0
             session.psiReading = pending.psiReading
             session.psiBalance = math.max(0, pending.psi - points)
@@ -721,6 +731,7 @@ local function reply(pending, lower, now)
     if (kind == "fire" and lower:match("^you fire your .- at the .-practice target!"))
         or (kind == "throw" and lower:match("^you throw your .- at the .-practice target!"))
         or (kind == "attack" and lower:match("^you .* at the .-practice target!")) then
+        session.lastCombatAt = now
         session.loaded, session.rangeErrors = false, 0
         if kind == "throw" then session.thrownWeapon, session.weapon = session.weapon, nil end
         session.attacks = session.attacks + 1
@@ -1104,7 +1115,8 @@ local function tick()
     if fatigue and fatigue > healAt then active.healerUsed = false end
     if fatigue and fatigue <= healAt and targetRooms[active.room] and not active.healerUsed then
         active.healerUsed = true
-        active.trip = { room = active.room }
+        active.trip = { room = active.room,
+            healAfter = active.lastCombatAt and active.lastCombatAt + healerCombatWait }
         say("Fatigue at 4 or less. Walking to the Healer's Shack.")
         return runTrip(active)
     end
