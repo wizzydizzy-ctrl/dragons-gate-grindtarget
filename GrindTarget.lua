@@ -7,6 +7,7 @@
 -- Sharp, blunt, and piercing practice disarm first while Disarming needs uses and fatigue is at least 3.
 -- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
 -- Visits the Training Grounds healer at 1 fatigue or less, or below 4 while practicing Disarming.
+-- Restocks two practice weapons at the Academy Supply Depot when no usable copies remain.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
@@ -20,7 +21,8 @@ local session
 local defaultDartCost = 4
 local walkAttempts = 3
 local healerRoom = 184
-local healerRoute = {
+local supplyRoom = 5130
+local academyRoute = {
     [11934] = { "south", 38, "north" },
     [11935] = { "east", 38, "west" },
     [9147] = { "north", 38, "south" },
@@ -30,13 +32,19 @@ local healerRoute = {
     [178] = { "north", 179, "south" },
     [179] = { "west", healerRoom, "east" },
 }
+local supplyStep = { "northwest", supplyRoom, "southeast" }
 local targetRooms = { [38] = true, [11934] = true, [11935] = true, [9147] = true }
 local stages = {
-    { key = "missile", skill = "missile weapons", label = "Missile Weapons", selector = "blowgun", ranged = true },
-    { key = "thrown", skill = "thrown weapons", label = "Thrown Weapons", selector = "throw", ranged = true },
-    { key = "sharp", skill = "sharp weapons", label = "Sharp Weapons", selector = "dagger" },
-    { key = "blunt", skill = "blunt weapons", label = "Blunt Weapons", selector = "club" },
-    { key = "pierce", skill = "piercing weapons", label = "Piercing Weapons", selector = "spear" },
+    { key = "missile", skill = "missile weapons", label = "Missile Weapons", selector = "blowgun", ranged = true,
+        stock = "simple wooden blowgun" },
+    { key = "thrown", skill = "thrown weapons", label = "Thrown Weapons", selector = "throw", ranged = true,
+        stock = "short simple wooden throwing dagger" },
+    { key = "sharp", skill = "sharp weapons", label = "Sharp Weapons", selector = "dagger",
+        stock = "short simple wooden dagger" },
+    { key = "blunt", skill = "blunt weapons", label = "Blunt Weapons", selector = "club",
+        stock = "short simple wooden club" },
+    { key = "pierce", skill = "piercing weapons", label = "Piercing Weapons", selector = "spear",
+        stock = "short simple wooden spear" },
     { key = "psi", skill = "psionics", label = "Psionics" },
     { key = "disarm", skill = "disarming", label = "Disarming" },
 }
@@ -144,10 +152,10 @@ local function checkLocation(status, room)
         GrindTarget.stop("Character changed.")
         return false
     end
-    local trip, roomId = session.healTrip, tonumber(room.num)
+    local trip, roomId = session.trip, tonumber(room.num)
     if roomId == (trip and trip.room or session.room) then return true end
     local pending = session.pending
-    if trip and pending and pending.kind == "healWalk" and roomId == pending.destination then
+    if trip and pending and pending.kind == "tripWalk" and roomId == pending.destination then
         trip.room, trip.walkFailures = roomId, nil
         complete(getEpoch())
         return true
@@ -156,23 +164,39 @@ local function checkLocation(status, room)
     return false
 end
 
-local function healerStep(active)
-    local trip = active.healTrip
+local function routeStep(trip, room)
+    if trip.stock and room == 173 then return supplyStep end
+    return academyRoute[room]
+end
+
+local function nextTripCommand(active)
+    local trip = active.trip
     if not trip.returning then
-        local step = healerRoute[trip.room]
-        if step then return step[1], step[2] end
-        return "shop heal all"
+        if trip.stock and trip.room == supplyRoom then
+            if trip.itemId then return "shop buy " .. trip.itemId, "supplyBuy" end
+            return "shop list all", "supplyList"
+        end
+        if not trip.stock and trip.room == healerRoom then return "shop heal all", "healShop" end
+        local step = routeStep(trip, trip.room)
+        return step[1], "tripWalk", step[2]
     end
     if trip.room == active.room then return end
     local destination = active.room
-    while healerRoute[destination][2] ~= trip.room do destination = healerRoute[destination][2] end
-    return healerRoute[destination][3], destination
+    local step = routeStep(trip, destination)
+    while step[2] ~= trip.room do
+        destination = step[2]
+        step = routeStep(trip, destination)
+    end
+    return step[3], "tripWalk", destination
 end
 
-local function runHealTrip(active)
-    local trip = active.healTrip
+local function runTrip(active)
+    local trip = active.trip
     if trip.returning and trip.room == active.room then
-        active.healTrip = nil
+        active.trip = nil
+        if trip.stock then
+            active.carried, active.lastRestockStage = nil, trip.stage
+        end
         active.index, active.disarmed, active.rangeErrors = 1, false, 0
         active.range, active.targetCount, active.rankCount = nil, nil, nil
         active.sweepMove, active.sweepRecheck = nil, nil
@@ -181,8 +205,8 @@ local function runHealTrip(active)
         say("Back in the same Target Room. Resuming practice.")
         return
     end
-    local command, destination = healerStep(active)
-    issue(command, destination and "healWalk" or "healShop", { destination = destination })
+    local command, kind, destination = nextTripCommand(active)
+    issue(command, kind, { destination = destination })
 end
 
 local function competingScript()
@@ -319,6 +343,23 @@ local function roomOffset(pending)
     return count, not tied and distance or nil, largest
 end
 
+local function finishSupplyList(pending, now)
+    local trip = session.trip
+    if pending.itemId then
+        trip.itemId, trip.itemName = pending.itemId, pending.itemName
+    else
+        say("The Supply Depot has no available " .. trip.stock .. ". Returning to the Target Room.")
+        trip.returning = true
+    end
+    complete(now)
+end
+
+local function supplyItemPriority(trip, name)
+    if name == trip.preferredStock then return 2 end
+    if name == trip.stock then return 1 end
+    return 0
+end
+
 local function readReport(pending, line, lower, now)
     if pending.kind == "inventory" then
         if line == "Items equipped:" then pending.section = "equipped"
@@ -340,6 +381,24 @@ local function readReport(pending, line, lower, now)
                     pending.weapon = held
                 end
             end
+        end
+    elseif pending.kind == "supplyList" then
+        if lower:match("^id#%s+item type%s+item name") then
+            pending.lastLine = now
+        elseif pending.lastLine then
+            local id, name, stock = lower:match("^(%d+)%s+%S+%s+(.-)%s+yes%s+x(%d+)%s+")
+            if id then
+                pending.lastLine = now
+                local priority = supplyItemPriority(session.trip, name)
+                if tonumber(stock) > 0 and priority > (pending.itemPriority or 0) then
+                    pending.itemId, pending.itemPriority = tonumber(id), priority
+                    pending.itemName = name
+                end
+            elseif line == ">" then
+                finishSupplyList(pending, now)
+            end
+        elseif lower == "you cannot do that while in combat!" then
+            complete(now, 2)
         end
     elseif pending.kind == "tac" then
         if lower:match("^standing in this rank ") then pending.rank, pending.lastRow = 0, now
@@ -373,23 +432,45 @@ local function reply(pending, lower, now)
     local kind = pending.kind
     if kind == "healShop" then
         if lower == "you are healed and restored to full vitality!" then
-            session.healTrip.returning = true
+            session.trip.returning = true
             session.psiReading, session.psiBalance = nil, nil
             return complete(now)
         end
         if lower == "you cannot do that while in combat!" then return complete(now, 2) end
         return
     end
-    if kind == "healWalk" then
+    if kind == "supplyBuy" then
+        local trip = session.trip
+        local item = lower:match("^the merchant accepts your .- and hands you (.-)%.$")
+        if item then
+            if itemName(item) ~= trip.itemName then
+                return GrindTarget.stop("The Supply Depot handed you " .. item .. ". Check your inventory before restarting.")
+            end
+            trip.bought = trip.bought + 1
+            trip.returning = trip.bought >= 2
+            return complete(now)
+        end
+        if lower == "you cannot do that while in combat!" then return complete(now, 2) end
+        if lower:match("^you cannot carry ") or lower:match("^you can't carry ") or lower:find("no room", 1, true)
+            or lower:find("too heavy", 1, true) or lower:find("not enough money", 1, true)
+            or lower:find("cannot afford", 1, true) or lower:find("sold out", 1, true)
+            or lower:match("^the merchant .- have any") then
+            say("The Supply Depot refused the purchase. Returning to the Target Room.")
+            trip.returning = true
+            return complete(now)
+        end
+        return
+    end
+    if kind == "tripWalk" then
         if lower == "you cannot move in that direction." or lower == "you cannot go that way."
             or lower:match("^.- blocks your way") or lower:match("^.- blocks your path")
             or lower:match("^the .-door is closed[.!]$") or lower:match("^the .-door is locked[.!]$")
             or lower:find("while in combat", 1, true) then
-            local trip = session.healTrip
+            local trip = session.trip
             trip.walkFailures = (trip.walkFailures or 0) + 1
             if trip.walkFailures >= walkAttempts then
-                return GrindTarget.stop(("Healer route blocked in room %d on '%s' after %d attempts.")
-                    :format(trip.room, pending.command, walkAttempts))
+                return GrindTarget.stop(("%s route blocked in room %d on '%s' after %d attempts.")
+                    :format(trip.stock and "Supply Depot" or "Healer", trip.room, pending.command, walkAttempts))
             end
             return complete(now, 2)
         end
@@ -442,7 +523,12 @@ local function reply(pending, lower, now)
         return complete(now)
     end
     if lower == "i don't see what you are referring to." or lower:match("^i see no .+ in the room") then
-        if kind == "recover" then return GrindTarget.stop("Could not recover the throwing dagger. Check the ground.") end
+        if kind == "recover" then
+            session.replacementName = weaponBase(session.thrownWeapon)
+            session.thrownWeapon, session.carried = nil, nil
+            say("The throwing dagger is missing. Checking for a spare.")
+            return complete(now)
+        end
         if sweeping and targetAction then
             if pending.targetGone then return advanceSweep(pending, now) end
             if session.sweepRecheck == session.index then return advanceSweep(pending, now) end
@@ -490,7 +576,7 @@ local function reply(pending, lower, now)
                 return GrindTarget.stop("The game readied " .. weapon .. ". Check the weapon selectors.")
             end
             if session.carried and pending.index then table.remove(session.carried, pending.index) end
-            session.replacementName = nil
+            session.replacementName, session.lastRestockStage = nil, nil
             return complete(now)
         end
         if lower:match("^you already have a weapon readied") then
@@ -728,7 +814,15 @@ local function ensureWeapon(stage)
             end
         end
         if spareIndex then return issue("ready " .. spareSelector, "ready", { index = spareIndex }) end
-        if session.replacementName or next(session.skippedWeapons) then
+        if targetRooms[session.room] and session.lastRestockStage ~= stage.key then
+            session.trip = { room = session.room, stock = stage.stock, stage = stage.key, bought = 0 }
+            if session.replacementName and fits(stage, session.replacementName) then
+                session.trip.preferredStock = session.replacementName
+            end
+            say("Out of usable " .. stage.selector .. " weapons. Walking to the Academy Supply Depot for two replacements.")
+            return runTrip(session)
+        end
+        if session.replacementName or session.lastRestockStage == stage.key or next(session.skippedWeapons) then
             session.skippedWeapons[stage.key] = true
             session.replacementName = nil
             return say("No usable " .. stage.selector .. " in carried inventory. Skipping " .. stage.label .. ".")
@@ -820,11 +914,14 @@ local function tick()
         if pending.kind == "tac" and (pending.finish or (pending.lastRow and now >= pending.lastRow + 0.6)) then
             return finishTactics(pending, now)
         end
+        if pending.kind == "supplyList" and pending.lastLine and now >= pending.lastLine + 0.75 then
+            return finishSupplyList(pending, now)
+        end
         if now >= pending.deadline then
             if pending.kind == "psiHealth" then return complete(now) end
-            if pending.kind == "healWalk" then
-                return GrindTarget.stop(("Healer route could not confirm '%s' from room %d to room %d.")
-                    :format(pending.command, active.healTrip.room, pending.destination))
+            if pending.kind == "tripWalk" then
+                return GrindTarget.stop(("%s route could not confirm '%s' from room %d to room %d.")
+                    :format(active.trip.stock and "Supply Depot" or "Healer", pending.command, active.trip.room, pending.destination))
             end
             return GrindTarget.stop("No confirmed reply to " .. pending.command .. ". Check the log and restart when ready.")
         end
@@ -833,7 +930,7 @@ local function tick()
     if active.thrownWeapon then
         return issue("get throw", "recover")
     end
-    if active.healTrip then return runHealTrip(active) end
+    if active.trip then return runTrip(active) end
     if active.brokenWeapon and recoverBrokenWeapon(active) then return end
     if active.skillReport then return end
     local waitingForSkills = active.skillRequestedAt and now < active.skillRequestedAt + 1.25
@@ -890,10 +987,10 @@ local function tick()
     if fatigue and fatigue > healAt then active.healerUsed = false end
     if fatigue and fatigue <= healAt and targetRooms[active.room] and not active.healerUsed then
         active.healerUsed = true
-        active.healTrip = { room = active.room }
+        active.trip = { room = active.room }
         say((practicingDisarm and "Fatigue below 4 while practicing Disarming." or "Fatigue at 1 or less.")
             .. " Walking to the Healer's Shack.")
-        return runHealTrip(active)
+        return runTrip(active)
     end
     if skillCheckDue(active, active.skills[stage.skill]) or (disarmEnabled and active.skills.disarming > 0
         and (active.disarmAttempts or 0) >= 8) then
@@ -954,17 +1051,21 @@ local function start(first, previous)
     local status, vitals, room = state()
     local zone = (room.name or ""):lower():gsub("%.$", "")
     if not status.name or not tonumber(room.num) then return say("Wait for character and room GMCP.") end
-    if not (previous and previous.healTrip) and zone ~= "target room" and zone ~= "practice target room" then
+    if previous and previous.healTrip then
+        previous.trip, previous.healTrip = previous.healTrip, nil
+        if previous.pending and previous.pending.kind == "healWalk" then previous.pending.kind = "tripWalk" end
+    end
+    if not (previous and previous.trip) and zone ~= "target room" and zone ~= "practice target room" then
         return say("Start inside a Target Room. Current room is " .. (room.name or "unknown") .. ".")
     end
     if tonumber(vitals.hp) and tonumber(vitals.hp) <= 0 then return say("Your character cannot practice right now.") end
     if previous then
         local actualRoom = tonumber(room.num)
-        local trip = previous.healTrip
+        local trip = previous.trip
         local expectedRoom = trip and trip.room or previous.room
         local pending = previous.pending
         if previous.name ~= status.name or (actualRoom ~= expectedRoom and not (trip and pending
-            and pending.kind == "healWalk" and actualRoom == pending.destination)) then
+            and pending.kind == "tripWalk" and actualRoom == pending.destination)) then
             return say("Room or character changed. Use grindtarget start when ready.")
         end
     end
@@ -1053,10 +1154,12 @@ local function showStatus()
     local psi = psiAvailable(active, vitals)
     say(("Fatigue %s/%s. Available psi %s/%s."):format(tostring(tonumber(vitals.fatigue) or "?"),
         tostring(tonumber(vitals.fatigue_max) or "?"), tostring(psi or "?"), tostring(tonumber(vitals.psi_max) or "?")))
-    local trip, pending = active.healTrip, active.pending
+    local trip, pending = active.trip, active.pending
     if trip then
-        local command = healerStep(active)
-        local direction = trip.returning and "Returning to Target Room" or "Traveling to the Healer's Shack"
+        local command = nextTripCommand(active)
+        local direction = trip.returning and "Returning to Target Room"
+            or (trip.stock and "Restocking at the Academy Supply Depot from Target Room"
+            or "Traveling to the Healer's Shack from Target Room")
         say(("%s #%d. Current room #%d. Next step %s."):format(direction, active.room, trip.room,
             command or "resume practice"))
         if trip.walkFailures then say(("Movement attempts blocked: %d of %d."):format(trip.walkFailures, walkAttempts)) end
