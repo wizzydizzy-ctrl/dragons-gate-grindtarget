@@ -559,7 +559,8 @@ local function reply(pending, lower, now)
     local targetAction = targetActions[kind]
     if targetAction and (lower == "but the practice target is dead!"
         or lower:match("^but the %d+%a+ practice target is dead!$")
-        or lower == "you need only to search or strip the dead.") then
+        or lower == "you need only to search or strip the dead."
+        or (kind == "psi" and lower == "the dead make poor targets.")) then
         if sweeping then return advanceSweep(pending, now) end
         reapTarget()
         return complete(now, 0.75)
