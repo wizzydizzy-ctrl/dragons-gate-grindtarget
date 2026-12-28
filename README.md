@@ -42,7 +42,7 @@ Disarming is on by default. Use `grindtarget disarm` to toggle it, or add `on` o
 
 ## What it does
 
-GrindTarget checks your gear, skill levels, remaining uses, and tactical position. It picks the lowest-level unfinished skill and switches when that skill is ready to train. Ties use missile, thrown, sharp, blunt, piercing, then Psionics. It holds one rank of distance for missile and thrown practice and moves into the target’s rank for short weapons and disarming.
+GrindTarget checks your gear, skill levels, and remaining uses. It picks the lowest-level unfinished skill and switches when that skill is ready to train. Ties use missile, thrown, sharp, blunt, piercing, then Psionics. It tries the next action from your current position. If the game rejects the range, it moves when the reply gives a direction, or checks `tac` to work out how to reposition.
 
 - **Missile.** Nocks a dart, waits for the game’s confirmation, then fires.
 - **Thrown.** Readies the throwing dagger, uses `kill target` to throw it, then retrieves it for the next shot.
@@ -52,7 +52,7 @@ GrindTarget checks your gear, skill levels, remaining uses, and tactical positio
 - **Weapon recovery.** GrindTarget throws a confirmed broken weapon and equips a carried spare. If it cannot retrieve a throwing dagger, it also checks for a spare. When no usable weapon of that type remains in the Training Grounds, it walks to the Academy Supply Depot, checks the current stock, and buys two replacements one at a time. It returns to the original Target Room and resumes. If the shop is out of stock, it returns and skips that skill if no usable copy is available.
 - **Fatigue recovery.** It walks from any of the four Training Grounds Target Rooms to the Academy Healer's Shack at 1 fatigue or less. When Disarming is enabled and still needs uses, sharp, blunt, piercing, and the Disarming sweep leave below 4 fatigue. GrindTarget uses `shop heal all` and retries every two seconds if combat blocks healing. It retries a blocked route step up to three attempts and reports the room and command if it still fails. When the healer confirms full vitality, it returns to the exact Target Room and resumes practice.
 
-GrindTarget reuses a fresh skill report and checks less often after two reports show progress on the current skill. It checks sooner near completion or when progress stalls. Attacks always use the first target. Disarming keeps its own numbered target and advances it as practice progresses. GrindTarget checks tactical range when needed and stops if you leave the room outside a healer or supply trip, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
+GrindTarget reuses a fresh skill report and checks less often after two reports show progress on the current skill. It checks sooner near completion or when progress stalls. Attacks always use the first target. Disarming keeps its own numbered target and advances it as practice progresses. It can recount targets if the game can't find a numbered target during the Disarm sweep. It stops if you leave the room outside a healer or supply trip, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
 
 You can change equipment when GrindTarget is between actions, such as while waiting for psi to recover. It checks your inventory again before weapon practice. If a practice command is awaiting a reply or a thrown weapon is on the ground, stop practice before changing equipment.
 

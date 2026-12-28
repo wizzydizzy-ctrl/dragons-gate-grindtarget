@@ -3,7 +3,7 @@
 -- A skill with zero uses remaining is skipped. At the end, train the skills manually.
 -- Carry a blowgun, darts, a throwing dagger, a regular dagger, a club, and a short spear.
 -- A held quiver of darts can stay in the other hand.
--- Ranged stages train one UD away, and melee stages train in the targets' rank.
+-- Try from the current rank. Reposition after the game reports a range problem.
 -- Sharp, blunt, and piercing practice disarm first while Disarming needs uses and fatigue is at least 3.
 -- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
 -- Visits the Training Grounds healer at 1 fatigue or less, or below 4 while practicing Disarming.
@@ -198,9 +198,8 @@ local function runTrip(active)
             active.carried, active.lastRestockStage = nil, trip.stage
         end
         active.index, active.disarmed, active.rangeErrors = 1, false, 0
-        active.range, active.targetCount, active.rankCount = nil, nil, nil
-        active.sweepMove, active.sweepRecheck = nil, nil
-        active.nextTac, active.nextPsiCheck, active.waitingFor = 0, nil, nil
+        active.targetCount, active.rangeCheck, active.rangeMove, active.rangeMoveTarget = nil, nil, nil, nil
+        active.sweepRecheck, active.nextPsiCheck, active.waitingFor = nil, nil, nil
         active.progressReports = 0
         say("Back in the same Target Room. Resuming practice.")
         return
@@ -238,19 +237,20 @@ local function targetOrdinal(n)
 end
 
 local function reapTarget()
-    session.range, session.targetCount, session.rankCount, session.disarmed = nil, nil, nil, false
+    session.disarmed = false
     session.rangeErrors, session.unchanged = 0, 0
     session.attacks, session.hits, session.awaitingHit = 0, 0, nil
     session.progressReports = 0
 end
 
 local function nextDisarmTarget()
-    session.index = session.index % math.max(1, session.targetCount or 1) + 1
+    session.index = session.index + 1
+    if session.targetCount and session.index > session.targetCount then session.index = 1 end
 end
 
 local function advanceSweep(pending, now)
     if not pending.targetGone then session.index = session.index + 1 end
-    session.disarmed, session.sweepMove, session.rangeErrors = false, nil, 0
+    session.disarmed, session.rangeMove, session.rangeErrors = false, nil, 0
     session.sweepRecheck = nil
     complete(now)
 end
@@ -267,13 +267,6 @@ local function lowestSkill(active, canPsi)
         end
     end
     return choice
-end
-
-local function checkCachedRange()
-    if not session.rankCount or session.rankCount < 3 or session.index > session.targetCount
-        or session.rankCount <= session.targetCount - session.rankCount then
-        session.range = nil
-    end
 end
 
 local function skillCheckDue(active, remaining)
@@ -340,7 +333,7 @@ local function roomOffset(pending)
             tied = true
         end
     end
-    return count, not tied and distance or nil, largest
+    return count, not tied and distance or nil
 end
 
 local function finishSupplyList(pending, now)
@@ -501,25 +494,36 @@ local function reply(pending, lower, now)
         reapTarget()
         return complete(now, 0.75)
     end
-    local rangeError = lower == "you're too close." or lower:find("too far", 1, true)
-    if rangeError or lower:match("^you must advance to that target")
-        or lower:match("^you must retreat to that target") or lower:match("^you must move closer to your opponent") then
+    local direction = lower:match("^you must (advance) to that target")
+        or lower:match("^you must (retreat) to that target")
+    local tooClose = lower:match("^you're too close") or lower:match("^you are too close")
+    local tooFar = lower:find("too far", 1, true) or lower:find("out of range", 1, true)
+    if targetAction and (direction or tooClose or tooFar
+        or lower:match("^you must move closer to your opponent") or lower:find("same rank", 1, true)) then
         session.rangeErrors = session.rangeErrors + 1
-        if sweeping then
-            if session.rangeErrors >= 4 then
-                return GrindTarget.stop("Could not reach " .. targetOrdinal(session.index) .. " to disarm it.")
-            end
-            session.sweepMove = lower:match("^you must (advance) to that target")
-                or lower:match("^you must (retreat) to that target")
-                or (session.rangeErrors % 2 == 1 and "advance" or "retreat")
-            return complete(now)
+        local target = kind == "disarm" and targetOrdinal(pending.targetIndex or session.index) or "target"
+        if session.rangeErrors >= 4 then
+            return GrindTarget.stop("Could not get into range for " .. pending.command .. ".")
         end
-        if session.rangeErrors >= 3 then
-            if kind == "disarm" then nextDisarmTarget() end
-            reapTarget()
+        local ranged = kind == "fire" or kind == "throw" or kind == "psi"
+        if direction and not ranged then
+            session.rangeMove = direction .. " " .. target
+            session.rangeMoveTarget = target
+            session.rangeAction = kind
+        elseif tooClose and ranged and session.rangeErrors == 1 then
+            session.rangeMove = "ret 1"
+            session.rangeAction = kind
         else
-            session.range = nil
+            session.rangeCheck = { target = target, ranged = ranged, tooClose = tooClose, tooFar = tooFar }
+            session.rangeAction = kind
         end
+        return complete(now)
+    end
+    if kind == "move" and direction and pending.target then
+        session.rangeErrors = session.rangeErrors + 1
+        if session.rangeErrors >= 4 then return GrindTarget.stop("Could not reach " .. pending.target .. ".") end
+        session.rangeMove = direction .. " " .. pending.target
+        session.rangeMoveTarget = pending.target
         return complete(now)
     end
     if lower == "i don't see what you are referring to." or lower:match("^i see no .+ in the room") then
@@ -534,12 +538,15 @@ local function reply(pending, lower, now)
             if session.sweepRecheck == session.index then return advanceSweep(pending, now) end
             -- Recount before skipping an ordinal the game did not find.
             session.sweepRecheck = session.index
-            session.targetCount, session.rankCount, session.range = nil, nil, nil
+            session.rangeCheck = { recount = true }
+            session.targetCount = nil
             return complete(now, 0.6)
         elseif targetAction then
-            if kind == "disarm" and not pending.targetGone then nextDisarmTarget() end
+            if kind == "disarm" and (pending.targetIndex or session.index) > 1 then
+                session.index, session.targetCount = 1, nil
+            end
             reapTarget()
-            return complete(now)
+            return complete(now, 2)
         end
     end
     if kind == "psi" and (lower:match("^you don't have enough psi") or lower:match("^you do not have enough psi")
@@ -561,7 +568,6 @@ local function reply(pending, lower, now)
         return GrindTarget.stop("Too fatigued to continue. Recover and run grindtarget start.")
     end
     if kind == "move" and (lower:match("^you advance ") or lower:match("^you retreat ")) then
-        session.range = nil
         return complete(now)
     elseif kind == "unready" and (lower:match("^you return your ") or lower:match("^you sling your ")
         or lower:match("^you unready your ") or lower:match("^you remove your ")) then
@@ -597,9 +603,13 @@ local function reply(pending, lower, now)
             if sweeping then return advanceSweep(pending, now) end
             if not pending.firstTargetGone then session.disarmed = true end
             if not pending.targetGone then nextDisarmTarget() end
+            session.rangeErrors = 0
             return complete(now)
         end
-        if lower:match("^you fail to disarm .-practice target!") then return complete(now, 0.5) end
+        if lower:match("^you fail to disarm .-practice target!") then
+            session.rangeErrors = 0
+            return complete(now, 0.5)
+        end
     elseif kind == "recover" then
         local pickedUp = lower:match("^you pick up (.+)%.$")
         if pickedUp then
@@ -712,31 +722,14 @@ local function observe(raw)
         if index == 1 and session.stage ~= disarmStage then
             session.disarmed, session.unchanged, session.progressReports = false, 0, 0
             if pending then pending.firstTargetGone = true end
-            if session.rankCount ~= session.targetCount then session.range = nil end
         end
         if index <= session.index then session.sweepRecheck = nil end
-        if session.targetCount and session.rankCount then
-            session.targetCount = math.max(0, session.targetCount - 1)
-            -- The death line gives no rank. Allow for losing one from the main group.
-            session.rankCount = math.max(0, session.rankCount - 1)
-        end
-        checkCachedRange()
-    elseif targetChange and targetChange:match("^is knocked back!") then
-        if index == (session.stage == disarmStage and session.index or 1) then
-            session.range = nil
-        elseif session.rankCount then
-            session.rankCount = math.max(0, session.rankCount - 1)
-            checkCachedRange()
-        end
+        if session.targetCount then session.targetCount = math.max(0, session.targetCount - 1) end
     elseif targetChange and tonumber(targetNumber) == session.index and targetChange:match("^was just disarmed by ") then
         session.disarmed = true
         if session.stage ~= disarmStage then nextDisarmTarget() end
-    elseif arrivals then
-        if session.rankCount then
-            session.targetCount = session.targetCount + arrivals
-            checkCachedRange()
-        end
-        if not session.range then session.nextTac = now end
+    elseif arrivals and session.targetCount then
+        session.targetCount = session.targetCount + arrivals
     end
     if session.awaitingHit and (lower:match("^the shot ") or lower:match("^the swing ")) then
         if lower:match("^the shot is ") or lower:match("^the swing is ") then session.hits = session.hits + 1 end
@@ -832,13 +825,31 @@ local function ensureWeapon(stage)
 end
 
 local function finishTactics(pending, now)
-    local count, offset, rankCount = roomOffset(pending)
-    session.targetCount, session.range, session.rankCount = count, offset, rankCount
+    local count, offset = roomOffset(pending)
+    session.targetCount = count
     if session.stage ~= disarmStage and count > 0 and session.index > count then
         session.index = 1
     end
-    if not offset then session.nextTac = now + 2 end
     if count == 0 then session.disarmed = false end
+    local recovery = pending.recovery
+    if recovery and not recovery.recount and count > 0
+        and (session.rangeAction ~= "disarm" or disarmEnabled) then
+        if not recovery.ranged then
+            local direction = offset and offset < 0 and "retreat" or "advance"
+            session.rangeMove = direction .. " " .. recovery.target
+            session.rangeMoveTarget = recovery.target
+        elseif offset then
+            local desired = offset < 0 and -1 or 1
+            local adjustment = offset - desired
+            if adjustment ~= 0 then
+                session.rangeMove = (adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment)
+            else
+                local direction = offset < 0 and "adv 1" or "ret 1"
+                if recovery.tooFar then direction = offset < 0 and "ret 1" or "adv 1" end
+                session.rangeMove = direction
+            end
+        end
+    end
     complete(now)
 end
 
@@ -971,11 +982,12 @@ local function tick()
         if active.skills[stage.skill] == 0 then say(stage.label .. " ready to train.") end
         active.stage, stage = nextStage, stages[nextStage]
         active.disarmed, active.unchanged, active.awaitingHit = false, 0, nil
-        active.attacks, active.hits = 0, 0
+        active.attacks, active.hits, active.rangeErrors = 0, 0, 0
         active.progressReports = 0
+        active.rangeMove, active.rangeMoveTarget, active.rangeCheck, active.rangeAction = nil, nil, nil, nil
         if nextStage == disarmStage then
-            active.index, active.targetCount, active.rankCount, active.range = 1, nil, nil, nil
-            active.sweepMove, active.sweepRecheck, active.waitingFor = nil, nil, nil
+            active.index, active.targetCount = 1, nil
+            active.sweepRecheck, active.waitingFor = nil, nil
             say(skippedWeapons and "Available attack practice complete. Sweeping the room for Disarming."
                 or "Attack skills ready. Sweeping the room for Disarming.")
         end
@@ -992,6 +1004,19 @@ local function tick()
             .. " Walking to the Healer's Shack.")
         return runTrip(active)
     end
+    if active.rangeAction == "disarm" and not practicingDisarm then
+        active.rangeMove, active.rangeMoveTarget, active.rangeCheck, active.rangeAction = nil, nil, nil, nil
+    end
+    if active.rangeMove then
+        local command, target = active.rangeMove, active.rangeMoveTarget
+        active.rangeMove, active.rangeMoveTarget = nil, nil
+        return issue(command, "move", { target = target })
+    end
+    if active.rangeCheck then
+        local recovery = active.rangeCheck
+        active.rangeCheck = nil
+        return issue("tac", "tac", { ranks = {}, recovery = recovery })
+    end
     if skillCheckDue(active, active.skills[stage.skill]) or (disarmEnabled and active.skills.disarming > 0
         and (active.disarmAttempts or 0) >= 8) then
         if not waitingForSkills then issue("skill", "skill") end
@@ -999,39 +1024,19 @@ local function tick()
     end
     if stage.selector and not ensureWeapon(stage) then return end
     if active.stage == disarmStage then
-        if not active.targetCount then return issue("tac", "tac", { ranks = {} }) end
-        if active.index > active.targetCount then
+        if active.targetCount and active.index > active.targetCount then
             if (active.disarmAttempts or 0) > 0 then
                 if not waitingForSkills then issue("skill", "skill") end
                 return
             end
             return GrindTarget.stop("Disarm sweep complete. " .. active.skills.disarming .. " uses left. Restart for another sweep.")
         end
-        local target = targetOrdinal(active.index)
-        if active.sweepMove then
-            local command = active.sweepMove .. " " .. target
-            active.sweepMove = nil
-            return issue(command, "move")
-        end
-        tryDisarm(target, vitals, true)
+        tryDisarm(targetOrdinal(active.index), vitals, true)
         return
     end
     if stage.key == "psi" then
-        if (active.targetCount or 0) == 0 then
-            if now >= active.nextTac then issue("tac", "tac", { ranks = {} }) end
-        else
-            castPsiDart("target", vitals, now)
-        end
+        castPsiDart("target", vitals, now)
         return
-    end
-    if active.range == nil then
-        if now >= active.nextTac then issue("tac", "tac", { ranks = {} }) end
-        return
-    end
-    local desired = stage.ranged and (active.range < 0 and -1 or 1) or 0
-    local adjustment = active.range - desired
-    if adjustment ~= 0 then
-        return issue((adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment), "move")
     end
     if stage.key == "missile" then
         if active.loaded then issue("fire target", "fire")
@@ -1080,7 +1085,7 @@ local function start(first, previous)
     local now = getEpoch()
     session = previous or { name = status.name, room = tonumber(room.num), stage = stageIndex, skills = {}, index = 1,
         preferredStage = first ~= "" and stageIndex or nil,
-        readyAt = now, textReadyAt = 0, gmcpReadyAt = 0, nextTac = 0,
+        readyAt = now, textReadyAt = 0, gmcpReadyAt = 0,
         attacks = 0, hits = 0, unchanged = 0, rangeErrors = 0 }
     session.paused, session.handlers = {}, {}
     session.timer, session.trigger, session.sending = nil, nil, nil
