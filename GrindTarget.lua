@@ -735,6 +735,11 @@ local function reply(pending, lower, now)
         session.rangeMoveTarget = pending.target
         return complete(now)
     end
+    if kind == "move" and (missingItem(lower) or lower:match("^but the .-practice target is dead!")
+        or lower == "you need only to search or strip the dead.") then
+        reapTarget()
+        return complete(now)
+    end
     if lower == "i don't see what you are referring to." or lower:match("^i see no .+ in the room") then
         if kind == "recover" then
             session.replacementName = weaponBase(session.thrownWeapon)
@@ -939,11 +944,24 @@ local function observe(raw)
     local arrivals = tonumber(lower:match("^(%d+) practice targets just wandered in"))
         or (lower:match("^a practice target just wandered in") and 1)
     local targetFell = targetChange and targetChange:match("^falls into several pieces")
-    if targetFell or arrivals or (targetChange and targetChange:match("^is knocked back"))
-        or lower:match("^you are knocked back") or lower:match("^you have been knocked back")
-        or lower:match("^you are sent reeling back") then
-        if session.pending then session.pending.tactical = nil end
-        if session.rangeCheck then session.rangeCheck.tactical = nil end
+    local targetCentered = targetChange and targetChange:match("^returns to center rank")
+    local targetMoved = targetCentered or (targetChange and targetChange:match("^is knocked back"))
+    local playerMoved = lower:match("^you are knocked back") or lower:match("^you have been knocked back")
+        or lower:match("^you are sent reeling back")
+    local pending = session.pending
+    if targetFell or arrivals or targetMoved or playerMoved then
+        if pending then pending.tactical = nil end
+        if session.rangeCheck then
+            session.rangeCheck.tactical, session.rangeCheck.requireScan = nil, true
+        end
+    end
+    local tracked = session.stage == disarmStage and session.index or 1
+    if playerMoved or (targetMoved and index == tracked) or (targetFell and index <= tracked) then
+        session.rangeMove, session.rangeMoveTarget = nil, nil
+        if targetCentered then session.rangeCheck = nil end
+        if pending and pending.kind == "tac" and pending.recovery and not pending.recovery.recount then
+            pending.rangeStale = true
+        end
     end
     if targetFell then
         local pending = session.pending
@@ -976,7 +994,7 @@ local function observe(raw)
         if lower:match("^the shot is ") or lower:match("^the swing is ") then session.hits = session.hits + 1 end
         session.awaitingHit = nil
     end
-    local pending = session.pending
+    if line == ">" and pending and pending.kind == "move" then pending.promptAt = pending.promptAt or now end
     if pending and not readReport(pending, line, lower, now) then reply(pending, lower, now) end
 end
 
@@ -1104,6 +1122,7 @@ local function ensureWeapon(stage)
 end
 
 local function finishTactics(pending, now)
+    if pending.rangeStale then return complete(now) end
     local count, offset = roomOffset(pending)
     session.targetCount = count
     if count == 0 then session.disarmed = false end
@@ -1130,6 +1149,7 @@ local function finishTactics(pending, now)
 end
 
 local function reuseHudTactics(hud, recovery, now, clock)
+    if recovery.requireScan then return end
     local tactical = freshHudTactics(hud, session.room, clock) or recovery.tactical
     if not tactical or tactical.at > clock or clock - tactical.at > 8 then return end
     local ranks = {}
@@ -1227,6 +1247,11 @@ local function tick()
         end
         if pending.kind == "supplyList" and pending.lastLine and now >= pending.lastLine + 0.75 then
             return finishSupplyList(pending, now)
+        end
+        -- A target that changed ranks can make ADVANCE/RETREAT return only a prompt.
+        if pending.kind == "move" and (now >= pending.deadline
+            or (pending.promptAt and now >= pending.promptAt + 0.6)) then
+            return complete(now)
         end
         if now >= pending.deadline then
             if pending.betweenAttacks and pending.kind == "psi" then
@@ -1330,7 +1355,7 @@ local function tick()
     end
     if active.rangeCheck then
         local recovery = active.rangeCheck
-        if hudReportPending(hud, "tac", clock, active.room) then return end
+        if not recovery.requireScan and hudReportPending(hud, "tac", clock, active.room) then return end
         active.rangeCheck = nil
         if reuseHudTactics(hud, recovery, now, clock) then return end
         return issue("tac", "tac", { ranks = {}, recovery = recovery })
