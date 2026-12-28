@@ -22,7 +22,7 @@ local session
 local defaultDartCost = 4
 local walkAttempts = 3
 local healerRoom = 184
-local healerCombatWait = 22
+local serviceCombatWait = 35
 local trainerRoom = 199
 local supplyRoom = 5130
 local academyRoute = {
@@ -298,8 +298,9 @@ local function runTrip(active)
         return
     end
     local command, kind, destination = nextTripCommand(active)
+    if (kind == "healShop" or kind == "trainAll") and active.lastCombatAt
+        and getEpoch() < active.lastCombatAt + serviceCombatWait then return end
     if kind == "trainAll" then return trainAtAcademy(active) end
-    if kind == "healShop" and trip.healAfter and getEpoch() < trip.healAfter then return end
     issue(command, kind, { destination = destination })
 end
 
@@ -602,9 +603,9 @@ local function reply(pending, lower, now)
         if lower == "you are healed and restored to full vitality!" then
             session.trip.returning = true
             session.psiReading, session.psiBalance = nil, nil
-            if session.trip.healAfter then
+            if session.lastCombatAt then
                 say(("Shop heal confirmed %.1f seconds after the last practice combat action.")
-                    :format(now - session.trip.healAfter + healerCombatWait))
+                    :format(now - session.lastCombatAt))
             end
             return complete(now)
         end
@@ -1220,8 +1221,7 @@ local function tick()
     if fatigue and fatigue > healAt then active.healerUsed = false end
     if fatigue and fatigue <= healAt and targetRooms[active.room] and not active.healerUsed then
         active.healerUsed = true
-        active.trip = { room = active.room,
-            healAfter = active.lastCombatAt and active.lastCombatAt + healerCombatWait }
+        active.trip = { room = active.room }
         say("Fatigue at 4 or less. Walking to the Healer's Shack.")
         return runTrip(active)
     end
