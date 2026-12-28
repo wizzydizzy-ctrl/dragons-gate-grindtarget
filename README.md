@@ -25,6 +25,7 @@ The installer can replace an older local copy. Stop that older copy first. The i
 grindtarget start
 grindtarget start thrown
 grindtarget start psi
+grindtarget train
 grindtarget stop
 grindtarget status
 grindtarget help
@@ -40,6 +41,8 @@ Typing just `grindtarget` shows the version and status. Status lists the skill, 
 
 Disarming is on by default. Use `grindtarget disarm` to toggle it, or add `on` or `off` to set it explicitly. The setting is saved per Mudlet profile.
 
+`grindtarget train` works from any Training Grounds Target Room. It finishes the current practice action, walks to the Academy Training Center, and runs DGHUD's `trainall`. Enable `trainall` in the HUD first. If combat blocks training, it waits five seconds and tries again. Once the batch finishes, it returns to the same Target Room, refreshes skills, and starts practice. If the game sends your character to the menu for a training wait, re-enter on that character when training is over to continue the return trip. `grindtarget stop` cancels the trip and any training commands still queued locally.
+
 ## What it does
 
 GrindTarget checks your gear, skill levels, and remaining uses. It picks the lowest-level unfinished skill and switches when that skill is ready to train. Ties use missile, thrown, sharp, blunt, piercing, then Psionics. It tries the next action from your current position. If the game rejects the range, it moves when the reply gives a direction, or checks `tac` to work out how to reposition.
@@ -54,7 +57,7 @@ GrindTarget checks your gear, skill levels, and remaining uses. It picks the low
 
 If Dragons Gate HUD is installed, GrindTarget reuses complete skill reports from its automatic refresh and uses a recent tactical report from the same room when it needs to recover from a range error. A report already in flight gets time to finish. GrindTarget can still request its own report when it needs one, so the HUD is optional.
 
-After two skill reports show progress on the current skill, GrindTarget checks less often even as targets fall. It checks sooner near completion or when progress stalls. Attacks always use the first target. The dedicated Disarm sweep advances through numbered targets and can recount the room if the game can't find one. GrindTarget stops if you leave the room outside a healer or supply trip, change characters, disconnect, or finish the rotation. Raise the ready skills at a trainer yourself.
+After two skill reports show progress on the current skill, GrindTarget checks less often even as targets fall. It checks sooner near completion or when progress stalls. Attacks always use the first target. The dedicated Disarm sweep advances through numbered targets and can recount the room if the game can't find one. GrindTarget stops if you leave the room outside a planned trip, change characters, disconnect, or finish the rotation. Use `grindtarget train` when you want to train the ready skills.
 
 You can change equipment when GrindTarget is between actions, such as while waiting for psi to recover. It checks your inventory again before weapon practice. If a practice command is awaiting a reply or a thrown weapon is on the ground, stop practice before changing equipment.
 

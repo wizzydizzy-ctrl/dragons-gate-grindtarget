@@ -9,6 +9,7 @@
 -- Visits the Training Grounds healer at 4 fatigue or less in every practice stage.
 -- Restocks two practice weapons at the Academy Supply Depot when no usable copies remain.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
+-- grindtarget train visits the Academy Training Center, runs DGHUD trainall, and resumes practice.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
 
@@ -22,6 +23,7 @@ local defaultDartCost = 4
 local walkAttempts = 3
 local healerRoom = 184
 local healerCombatWait = 22
+local trainerRoom = 199
 local supplyRoom = 5130
 local academyRoute = {
     [11934] = { "south", 38, "north" },
@@ -34,6 +36,7 @@ local academyRoute = {
     [179] = { "west", healerRoom, "east" },
 }
 local supplyStep = { "northwest", supplyRoom, "southeast" }
+local trainerStep = { "east", trainerRoom, "west" }
 local targetRooms = { [38] = true, [11934] = true, [11935] = true, [9147] = true }
 local stages = {
     { key = "missile", skill = "missile weapons", label = "Missile Weapons", selector = "blowgun", ranged = true,
@@ -136,10 +139,17 @@ local function numberedItem(selector, ordinal)
     return ordinal == 1 and selector or ordinal .. " " .. selector
 end
 
-function GrindTarget.stop(reason)
+function GrindTarget.stop(reason, keepTraining)
     local active = session
     if not active then return end
     session = nil
+    local pending = active.pending
+    if not keepTraining and pending and pending.kind == "trainAll" then
+        local operation = pending.quick.current
+        if operation and (operation == pending.operation or pending.starting and operation.name == "trainall") then
+            pending.quick:cancel("stopped")
+        end
+    end
     if active.timer then killTimer(active.timer) end
     if active.trigger then killTrigger(active.trigger) end
     for _, id in ipairs(active.handlers) do killAnonymousEventHandler(id) end
@@ -153,7 +163,7 @@ end
 
 function GrindTarget.pauseForUpdate()
     local previous = session
-    GrindTarget.stop("Paused to apply the update.")
+    GrindTarget.stop("Paused to apply the update.", true)
     return previous
 end
 
@@ -178,11 +188,17 @@ local function complete(now, seconds)
 end
 
 local function checkLocation(status, room)
+    local trip, roomId = session.trip, tonumber(room.num)
+    if trip and trip.awaitingEntry and not status.name then return false end
     if status.name ~= session.name then
         GrindTarget.stop("Character changed.")
         return false
     end
-    local trip, roomId = session.trip, tonumber(room.num)
+    if trip and trip.awaitingEntry then
+        if not trip.welcomed or roomId ~= trainerRoom then return false end
+        trip.awaitingEntry, trip.welcomed, trip.returning = nil, nil, true
+        session.readyAt = getEpoch() + 1
+    end
     if roomId == (trip and trip.room or session.room) then return true end
     local pending = session.pending
     if trip and pending and pending.kind == "tripWalk" and roomId == pending.destination then
@@ -196,6 +212,7 @@ end
 
 local function routeStep(trip, room)
     if trip.stock and room == 173 then return supplyStep end
+    if trip.training and room == 178 then return trainerStep end
     return academyRoute[room]
 end
 
@@ -206,6 +223,7 @@ local function nextTripCommand(active)
             if trip.itemId then return "shop buy " .. trip.itemId, "supplyBuy" end
             return "shop list all", "supplyList"
         end
+        if trip.training and trip.room == trainerRoom then return "trainall", "trainAll" end
         if not trip.stock and trip.room == healerRoom then return "shop heal all", "healShop" end
         local step = routeStep(trip, trip.room)
         return step[1], "tripWalk", step[2]
@@ -220,12 +238,56 @@ local function nextTripCommand(active)
     return step[3], "tripWalk", destination
 end
 
+local function trainAtAcademy(active)
+    local hud = currentHud(state())
+    if not hud or type(hud.runQuickAction) ~= "function" or not hud.quick_actions then
+        say("DGHUD trainall is unavailable. Returning to the Target Room.")
+        active.trip.returning = true
+        return
+    end
+    local quick = hud.quick_actions
+    local now = getEpoch()
+    if quick:busy() or (hud.collector and hud.collector.active) or (hud.quiet_refresh and hud.quiet_refresh.active) then
+        active.trip.waitingForHudAt = active.trip.waitingForHudAt or now
+        if now - active.trip.waitingForHudAt >= 15 then
+            say("DGHUD is still busy. Returning to the Target Room.")
+            active.trip.returning = true
+        end
+        return
+    end
+    active.trip.waitingForHudAt = nil
+    local pending = { kind = "trainAll", command = "trainall", quick = quick, deadline = now + 90, starting = true }
+    active.pending, active.readyAt = pending, now + 0.75
+    local called, started, reason = pcall(hud.runQuickAction, hud, "trainall")
+    pending.starting = nil
+    if session ~= active or active.pending ~= pending then return end
+    if pending.combatBlocked then return end
+    if called and started then
+        pending.operation = quick.current
+    else
+        say(called and tostring(reason or "Trainall could not start.") or "DGHUD trainall failed to start.")
+        active.trip.returning = true
+        complete(now)
+    end
+end
+
 local function runTrip(active)
     local trip = active.trip
     if trip.returning and trip.room == active.room then
         active.trip = nil
         if trip.stock then
             active.carried, active.lastRestockStage = nil, trip.stage
+        end
+        if trip.training then
+            active.skills, active.levels, active.skippedWeapons = {}, {}, {}
+            active.scanned, active.rotationKnown, active.preferredStage = false, false, nil
+            active.skillReport, active.skillRequestedAt = nil, nil
+            active.lastSkillReportAt = trip.trainedAt
+            active.hudSkillSnapshot = nil
+            active.attacks, active.hits, active.disarmAttempts, active.unchanged = 0, 0, 0, 0
+            active.awaitingHit, active.carried, active.loaded = nil, nil, false
+            active.rangeAction, active.requiredPsi, active.requiredDisarmFatigue = nil, nil, nil
+            active.psiReading, active.psiBalance = nil, nil
         end
         active.index, active.disarmed, active.rangeErrors = 1, false, 0
         active.targetCount, active.rangeCheck, active.rangeMove, active.rangeMoveTarget = nil, nil, nil, nil
@@ -236,8 +298,54 @@ local function runTrip(active)
         return
     end
     local command, kind, destination = nextTripCommand(active)
+    if kind == "trainAll" then return trainAtAcademy(active) end
     if kind == "healShop" and trip.healAfter and getEpoch() < trip.healAfter then return end
     issue(command, kind, { destination = destination })
+end
+
+local function observeTraining(line, now)
+    local trip = session.trip
+    if not trip or not trip.training or trip.room ~= trainerRoom then return end
+    if trip.awaitingEntry then
+        local name = line:match("^welcome to dragon's gate, ([^ !]+).*!$")
+        if name == session.name:lower():match("^%s*(%S+)") then trip.welcomed = true end
+        return
+    end
+    local pending = session.pending
+    if (pending and pending.kind == "trainAll") or (trip.trainingFinishedAt and now <= trip.trainingFinishedAt + 2) then
+        if line:match("^there you are given advanced instruction in .- skill until your return%.$") then
+            trip.trainedAt = os.time()
+        elseif line:match("^it will take about .- %(real%-time%) to complete your training%.%.%.$")
+            or line:match("^as this character is out%-of%-play until ") then
+            trip.awaitingEntry, trip.returning = true, false
+            complete(now)
+            say("Training takes your character out of play. Re-enter with the same character to continue the return trip.")
+        elseif pending and not pending.combatBlocked and line == "you cannot do that while in combat!" then
+            pending.combatBlocked = now
+            local operation = pending.quick.current
+            if operation and (operation == pending.operation or pending.starting and operation.name == "trainall") then
+                pending.quick:cancel("combat")
+            end
+        end
+    end
+end
+
+local function finishTraining(pending, now)
+    if pending.combatBlocked then
+        say("Combat blocked training. Trying again in five seconds.")
+        return complete(now, math.max(0, pending.combatBlocked + 5 - now))
+    elseif pending.operation and pending.quick.current == pending.operation then
+        if now < pending.deadline then return end
+        pending.quick:cancel("timeout")
+        say("Trainall took too long to finish. Returning to the Target Room.")
+    end
+    if pending.operation and pending.operation.error then
+        say("Trainall ended early. Returning to the Target Room.")
+    end
+    local training = pending.operation and pending.operation.training
+    if training and training.success > 0 then session.trip.trainedAt = os.time() end
+    session.trip.trainingFinishedAt, session.trip.returning = now, true
+    complete(now, 1.5)
 end
 
 local function competingScript()
@@ -526,6 +634,7 @@ local function reply(pending, lower, now)
         return
     end
     if kind == "tripWalk" then
+        if session.trip.training and lower:find("while in combat", 1, true) then return complete(now, 5) end
         if lower == "you cannot move in that direction." or lower == "you cannot go that way."
             or lower:match("^.- blocks your way") or lower:match("^.- blocks your path")
             or lower:match("^the .-door is closed[.!]$") or lower:match("^the .-door is locked[.!]$")
@@ -740,6 +849,7 @@ local function observe(raw)
     if not session then return end
     local line, now = clean(raw), getEpoch()
     local lower = line:lower()
+    observeTraining(lower, now)
     if lower:find("command queue cleared", 1, true) or lower:find("type-ahead queue full", 1, true) then
         return GrindTarget.stop("The game queue changed. Run grindtarget start when ready.")
     end
@@ -1025,6 +1135,7 @@ local function tick()
     if now < math.max(active.readyAt, active.textReadyAt, active.gmcpReadyAt) then return end
     local pending = active.pending
     if pending then
+        if pending.kind == "trainAll" then return finishTraining(pending, now) end
         if pending.kind == "tac" and (pending.finish or (pending.lastRow and now >= pending.lastRow + 0.6)) then
             return finishTactics(pending, now)
         end
@@ -1045,6 +1156,11 @@ local function tick()
         return issue("get throw", "recover")
     end
     if active.trip then return runTrip(active) end
+    if active.trainRequested then
+        active.trainRequested = nil
+        active.trip = { room = active.room, training = true }
+        return runTrip(active)
+    end
     if active.brokenWeapon and recoverBrokenWeapon(active) then return end
     if active.skillReport then return end
     local waitingForSkills = hudReportPending(hud, "skill", clock, active.room)
@@ -1159,11 +1275,12 @@ local function tick()
     end
 end
 
-local function start(first, previous)
+local function start(first, previous, train)
     if session then return say("Already running. Use grindtarget status or grindtarget stop.") end
     local status, vitals, room = state()
     local zone = (room.name or ""):lower():gsub("%.$", "")
-    if not status.name or not tonumber(room.num) then return say("Wait for character and room GMCP.") end
+    local awaitingEntry = previous and previous.trip and previous.trip.awaitingEntry
+    if not awaitingEntry and (not status.name or not tonumber(room.num)) then return say("Wait for character and room GMCP.") end
     if previous and previous.healTrip then
         previous.trip, previous.healTrip = previous.healTrip, nil
         if previous.pending and previous.pending.kind == "healWalk" then previous.pending.kind = "tripWalk" end
@@ -1177,7 +1294,8 @@ local function start(first, previous)
         local trip = previous.trip
         local expectedRoom = trip and trip.room or previous.room
         local pending = previous.pending
-        if previous.name ~= status.name or (actualRoom ~= expectedRoom and not (trip and pending
+        if (previous.name ~= status.name and not (awaitingEntry and not status.name))
+            or (actualRoom ~= expectedRoom and not awaitingEntry and not (trip and pending
             and pending.kind == "tripWalk" and actualRoom == pending.destination)) then
             return say("Room or character changed. Use grindtarget start when ready.")
         end
@@ -1195,6 +1313,7 @@ local function start(first, previous)
         preferredStage = first ~= "" and stageIndex or nil,
         readyAt = now, textReadyAt = 0, gmcpReadyAt = 0,
         attacks = 0, hits = 0, unchanged = 0, rangeErrors = 0 }
+    if train then session.trainRequested = true end
     session.paused, session.handlers = {}, {}
     session.timer, session.trigger, session.sending = nil, nil, nil
     session.skippedWeapons = session.skippedWeapons or {}
@@ -1254,7 +1373,9 @@ local function start(first, previous)
     end)
     session.trigger = tempRegexTrigger([[^(.+)$]], function() observe(matches[2]) end)
     session.timer = tempTimer(0.25, tick, true)
-    say((previous and "Resumed" or "Started") .. " for " .. status.name .. " at " .. stages[session.stage].label .. ".")
+    if not train then
+        say((previous and "Resumed" or "Started") .. " for " .. session.name .. " at " .. stages[session.stage].label .. ".")
+    end
     tick()
 end
 
@@ -1279,9 +1400,11 @@ local function showStatus()
         tostring(tonumber(vitals.fatigue_max) or "?"), tostring(psi or "?"), tostring(tonumber(vitals.psi_max) or "?")))
     local trip, pending = active.trip, active.pending
     if trip then
+        if trip.awaitingEntry then return say("Waiting for you to re-enter on " .. active.name .. " after training.") end
         local command = nextTripCommand(active)
         local direction = trip.returning and "Returning to Target Room"
             or (trip.stock and "Restocking at the Academy Supply Depot from Target Room"
+            or trip.training and "Training at the Academy Training Center from Target Room"
             or "Traveling to the Healer's Shack from Target Room")
         say(("%s #%d. Current room #%d. Next step %s."):format(direction, active.room, trip.room,
             command or "resume practice"))
@@ -1298,10 +1421,31 @@ local function showStatus()
     if left > 0 then say(("Waiting for roundtime (%.1f seconds)."):format(left)) end
 end
 
+local function requestTraining()
+    local status, vitals, room = state()
+    local hud = currentHud(status)
+    if not hud or type(hud.runQuickAction) ~= "function" or not hud.quick_actions then
+        return say("grindtarget train requires Dragons Gate HUD's trainall command.")
+    end
+    if hud.quickActionEnabled and not hud:quickActionEnabled("trainall") then
+        return say("Enable trainall in DGHUD's Skills & Runes settings first.")
+    end
+    if session and session.trip then return say("Finish the current trip before starting another.") end
+    if not targetRooms[tonumber(room.num)] then return say("Run grindtarget train from a Training Grounds Target Room.") end
+    if tonumber(vitals.hp) and tonumber(vitals.hp) <= 0 then return say("Your character cannot train right now.") end
+    if session then
+        session.trainRequested = true
+        return say("Pausing practice after the current action and heading to the Academy Training Center.")
+    end
+    say("Heading to the Academy Training Center. Practice will start on return.")
+    return start("", nil, true)
+end
+
 function GrindTarget.command(action)
     action = (action or ""):lower():match("^%s*(.-)%s*$")
     local first = action:match("^start%s+(%a+)$")
     if first or action == "start" then return start(first or "") end
+    if action == "train" then return requestTraining() end
     if action == "stop" then return GrindTarget.stop() end
     if action == "disarm" or action == "disarm on" or action == "disarm off" then
         local enabled = action == "disarm on" or (action == "disarm" and not disarmEnabled)
@@ -1312,7 +1456,7 @@ function GrindTarget.command(action)
         return say("Disarm " .. (enabled and "ON." or "OFF."))
     end
     if action == "" or action == "status" then return showStatus() end
-    say("Use grindtarget start [missile|thrown|sharp|blunt|pierce|psi], stop, status, or disarm [on|off].")
+    say("Use grindtarget start [missile|thrown|sharp|blunt|pierce|psi], train, stop, status, or disarm [on|off].")
 end
 
 _G.GrindTarget = GrindTarget
