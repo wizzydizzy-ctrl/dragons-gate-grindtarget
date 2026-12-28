@@ -220,9 +220,8 @@ local function reapTarget()
     session.progressReports = 0
 end
 
-local function nextTarget()
+local function nextDisarmTarget()
     session.index = session.index % math.max(1, session.targetCount or 1) + 1
-    reapTarget()
 end
 
 local function advanceSweep(pending, now)
@@ -280,7 +279,7 @@ local function recordSkills(report, now)
             session.attacks, session.hits = 0, 0
             session.unchanged = session.unchanged + 1
             session.progressReports = 0
-            if session.unchanged >= 2 then nextTarget() end
+            if session.unchanged >= 2 then reapTarget() end
         end
     else
         session.attacks, session.hits, session.unchanged = 0, 0, 0
@@ -417,8 +416,9 @@ local function reply(pending, lower, now)
         or lower:match("^but the %d+%a+ practice target is dead!$")
         or lower == "you need only to search or strip the dead.") then
         if sweeping then return advanceSweep(pending, now) end
-        if not pending.targetGone then nextTarget() end
-        return complete(now)
+        if kind == "disarm" and not pending.targetGone then nextDisarmTarget() end
+        reapTarget()
+        return complete(now, 0.75)
     end
     local rangeError = lower == "you're too close." or lower:find("too far", 1, true)
     if rangeError or lower:match("^you must advance to that target")
@@ -433,7 +433,12 @@ local function reply(pending, lower, now)
                 or (session.rangeErrors % 2 == 1 and "advance" or "retreat")
             return complete(now)
         end
-        if session.rangeErrors >= 3 then nextTarget() else session.range = nil end
+        if session.rangeErrors >= 3 then
+            if kind == "disarm" then nextDisarmTarget() end
+            reapTarget()
+        else
+            session.range = nil
+        end
         return complete(now)
     end
     if lower == "i don't see what you are referring to." or lower:match("^i see no .+ in the room") then
@@ -446,7 +451,8 @@ local function reply(pending, lower, now)
             session.targetCount, session.rankCount, session.range = nil, nil, nil
             return complete(now, 0.6)
         elseif targetAction then
-            nextTarget()
+            if kind == "disarm" and not pending.targetGone then nextDisarmTarget() end
+            reapTarget()
             return complete(now)
         end
     end
@@ -503,7 +509,8 @@ local function reply(pending, lower, now)
         if lower:match("^you successfully disarm .-practice target ")
             or lower == "but the target is not armed!" then
             if sweeping then return advanceSweep(pending, now) end
-            if not pending.targetGone then session.disarmed = true end
+            if not pending.firstTargetGone then session.disarmed = true end
+            if not pending.targetGone then nextDisarmTarget() end
             return complete(now)
         end
         if lower:match("^you fail to disarm .-practice target!") then return complete(now, 0.5) end
@@ -608,20 +615,18 @@ local function observe(raw)
     local arrivals = tonumber(lower:match("^(%d+) practice targets just wandered in"))
         or (lower:match("^a practice target just wandered in") and 1)
     if targetChange and targetChange:match("^falls into several pieces") then
-        if index == session.index then
+        local pending = session.pending
+        if session.stage == disarmStage and index == session.index then
             session.disarmed = false
-            session.unchanged = 0
-            session.progressReports = 0
-            local pending = session.pending
-            if pending then pending.targetGone = true end
-            if session.stage ~= disarmStage then
-                local count = session.targetCount or 0
-                if count > 1 then session.index = index < count and index + 1 or 1 end
-                -- The corpse can still occupy the old target ordinal until it falls out of the roster.
-                if not session.rankCount or session.rankCount ~= count then session.range = nil end
-            end
-        elseif index < session.index then
-            session.index = session.index - 1
+        end
+        if pending and pending.kind == "disarm" and index == (pending.targetIndex or session.index) then
+            pending.targetGone = true
+        end
+        if index < session.index then session.index = session.index - 1 end
+        if index == 1 and session.stage ~= disarmStage then
+            session.disarmed, session.unchanged, session.progressReports = false, 0, 0
+            if pending then pending.firstTargetGone = true end
+            if session.rankCount ~= session.targetCount then session.range = nil end
         end
         if index <= session.index then session.sweepRecheck = nil end
         if session.targetCount and session.rankCount then
@@ -631,14 +636,15 @@ local function observe(raw)
         end
         checkCachedRange()
     elseif targetChange and targetChange:match("^is knocked back!") then
-        if index == session.index then
-            if (session.targetCount or 0) > 1 then nextTarget() else session.range = nil end
+        if index == (session.stage == disarmStage and session.index or 1) then
+            session.range = nil
         elseif session.rankCount then
             session.rankCount = math.max(0, session.rankCount - 1)
             checkCachedRange()
         end
     elseif targetChange and tonumber(targetNumber) == session.index and targetChange:match("^was just disarmed by ") then
         session.disarmed = true
+        if session.stage ~= disarmStage then nextDisarmTarget() end
     elseif arrivals then
         if session.rankCount then
             session.targetCount = session.targetCount + arrivals
@@ -735,7 +741,7 @@ local function finishTactics(pending, now)
     local count, offset, rankCount = roomOffset(pending)
     session.targetCount, session.range, session.rankCount = count, offset, rankCount
     if session.stage ~= disarmStage and count > 0 and session.index > count then
-        session.index, session.disarmed = 1, false
+        session.index = 1
     end
     if not offset then session.nextTac = now + 2 end
     if count == 0 then session.disarmed = false end
@@ -753,7 +759,7 @@ local function tryDisarm(target, vitals, waitForFatigue)
     end
     active.requiredDisarmFatigue, active.waitingFor = nil, nil
     active.disarmAttempts = (active.disarmAttempts or 0) + 1
-    issue("disarm " .. target, "disarm")
+    issue("disarm " .. target, "disarm", { targetIndex = active.index })
     return true
 end
 
@@ -913,12 +919,11 @@ local function tick()
         tryDisarm(target, vitals, true)
         return
     end
-    local target = targetOrdinal(active.index)
     if stage.key == "psi" then
         if (active.targetCount or 0) == 0 then
             if now >= active.nextTac then issue("tac", "tac", { ranks = {} }) end
         else
-            castPsiDart(target, vitals, now)
+            castPsiDart("target", vitals, now)
         end
         return
     end
@@ -932,14 +937,15 @@ local function tick()
         return issue((adjustment > 0 and "adv " or "ret ") .. math.abs(adjustment), "move")
     end
     if stage.key == "missile" then
-        if active.loaded then issue("fire " .. target, "fire")
+        if active.loaded then issue("fire target", "fire")
         else issue("nock dart", "nock") end
     elseif stage.key == "thrown" then
-        issue("kill " .. target, "throw")
-    elseif disarmEnabled and not active.disarmed and active.skills.disarming > 0 and tryDisarm(target, vitals, false) then
+        issue("kill target", "throw")
+    elseif disarmEnabled and not active.disarmed and active.skills.disarming > 0
+        and tryDisarm(targetOrdinal(active.index), vitals, false) then
         return
     else
-        issue("kill " .. target, "attack")
+        issue("kill target", "attack")
     end
 end
 
@@ -1039,10 +1045,11 @@ local function showStatus()
     local _, vitals = state()
     local stage = stages[active.stage]
     local disarm = active.skills.disarming
-    say(("%s, %s uses left. Disarming %s. Next target %s."):format(stage.label,
+    say(("%s, %s uses left. Disarming %s. Next %s target %s."):format(stage.label,
         tostring(active.skills[stage.skill] or "unknown"),
         disarm == 0 and "ready to train" or (tostring(disarm or "unknown") .. " uses left"),
-        targetOrdinal(active.index)))
+        active.stage == disarmStage and "disarm" or "attack",
+        active.stage == disarmStage and targetOrdinal(active.index) or "1st"))
     local psi = psiAvailable(active, vitals)
     say(("Fatigue %s/%s. Available psi %s/%s."):format(tostring(tonumber(vitals.fatigue) or "?"),
         tostring(tonumber(vitals.fatigue_max) or "?"), tostring(psi or "?"), tostring(tonumber(vitals.psi_max) or "?")))
