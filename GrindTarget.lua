@@ -6,7 +6,7 @@
 -- Try from the current rank. Reposition after the game reports a range problem.
 -- Sharp, blunt, and piercing practice disarm first while Disarming needs uses and fatigue is at least 3.
 -- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
--- Visits the Training Grounds healer below 3 fatigue, or below 4 while practicing Disarming.
+-- Visits the Training Grounds healer at 4 fatigue or less in every practice stage.
 -- Restocks two practice weapons at the Academy Supply Depot when no usable copies remain.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
@@ -1100,13 +1100,12 @@ local function tick()
     local fatigue = tonumber(vitals.fatigue)
     local practicingDisarm = disarmEnabled and active.skills.disarming > 0
         and (active.stage == disarmStage or (stage.selector and not stage.ranged))
-    local healAt = practicingDisarm and 3 or 2
+    local healAt = 4
     if fatigue and fatigue > healAt then active.healerUsed = false end
     if fatigue and fatigue <= healAt and targetRooms[active.room] and not active.healerUsed then
         active.healerUsed = true
         active.trip = { room = active.room }
-        say((practicingDisarm and "Fatigue below 4 while practicing Disarming." or "Fatigue below 3.")
-            .. " Walking to the Healer's Shack.")
+        say("Fatigue at 4 or less. Walking to the Healer's Shack.")
         return runTrip(active)
     end
     if active.rangeAction == "disarm" and not practicingDisarm then
