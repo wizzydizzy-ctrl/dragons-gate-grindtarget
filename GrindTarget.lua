@@ -1443,6 +1443,7 @@ end
 
 function GrindTarget.command(action)
     action = (action or ""):lower():match("^%s*(.-)%s*$")
+    if action == "" then action = GrindTarget.isRunning() and "stop" or "start" end
     local first = action:match("^start%s+(%a+)$")
     if first or action == "start" then return start(first or "") end
     if action == "train" then return requestTraining() end
@@ -1455,8 +1456,8 @@ function GrindTarget.command(action)
         disarmEnabled = enabled
         return say("Disarm " .. (enabled and "ON." or "OFF."))
     end
-    if action == "" or action == "status" then return showStatus() end
-    say("Use grindtarget start [missile|thrown|sharp|blunt|pierce|psi], train, stop, status, or disarm [on|off].")
+    if action == "status" then return showStatus() end
+    say("grindtarget toggles the session. Use grindtarget start [missile|thrown|sharp|blunt|pierce|psi], train, stop, status, or disarm [on|off].")
 end
 
 _G.GrindTarget = GrindTarget

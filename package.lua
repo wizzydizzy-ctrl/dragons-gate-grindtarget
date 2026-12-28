@@ -134,7 +134,7 @@ function package.run(action)
     action = (action or ""):lower():match("^%s*(.-)%s*$")
     if action == "check" or action == "update" then return updater.fetch(action) end
     if action == "rollback" then return updater.rollback() end
-    if action == "" or action == "status" or action == "help" then package.say("Version " .. package.version .. ".") end
+    if action == "status" or action == "help" then package.say("Version " .. package.version .. ".") end
     if action == "help" then package.say("grindtarget check | update | rollback.") end
     return engine.command(action)
 end

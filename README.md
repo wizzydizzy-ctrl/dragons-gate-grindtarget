@@ -22,6 +22,7 @@ The installer can replace an older local copy. Stop that older copy first. The i
 ## Commands
 
 ```text
+grindtarget
 grindtarget start
 grindtarget start thrown
 grindtarget start psi
@@ -37,7 +38,7 @@ grindtarget update
 grindtarget rollback
 ```
 
-Typing just `grindtarget` shows the version and status. Status lists the skill, fatigue, available psi, and what the routine is waiting for. During a healer trip it also shows the current room and next command. To start with a specific skill, use `missile`, `thrown`, `sharp`, `blunt`, `pierce`, or `psi`. After that skill is ready, the rotation returns to the lowest-level unfinished skill.
+Type `grindtarget` to start or stop. Use `grindtarget status` to see the version and current progress. Status lists the skill, fatigue, available psi, and what the routine is waiting for. During a healer trip it also shows the current room and next command. To start with a specific skill, use `missile`, `thrown`, `sharp`, `blunt`, `pierce`, or `psi`. After that skill is ready, the rotation returns to the lowest-level unfinished skill.
 
 Disarming is on by default. Use `grindtarget disarm` to toggle it, or add `on` or `off` to set it explicitly. The setting is saved per Mudlet profile.
 
