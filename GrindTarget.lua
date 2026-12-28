@@ -10,7 +10,7 @@
 -- Restocks two practice weapons at the Academy Supply Depot when no usable copies remain.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
 -- grindtarget train visits the Academy Training Center, runs DGHUD trainall, and resumes practice.
--- grindtarget status (or grindtarget) reports progress. grindtarget stop pauses the routine.
+-- grindtarget toggles the routine. grindtarget status reports progress.
 -- grindtarget disarm [on|off] controls whether melee attempts to disarm.
 
 if _G.GrindTarget and _G.GrindTarget.isRunning() then _G.GrindTarget.stop("Reloading.") end
@@ -137,6 +137,11 @@ end
 
 local function numberedItem(selector, ordinal)
     return ordinal == 1 and selector or ordinal .. " " .. selector
+end
+
+local function missingItem(reply)
+    return reply:match("^i see no ") or reply:match("^i don't see ")
+        or reply:match("^you don't see ") or reply:match("^you don't have ") or reply:match("^you have no ")
 end
 
 function GrindTarget.stop(reason, keepTraining)
@@ -650,18 +655,36 @@ local function reply(pending, lower, now)
         end
         return
     end
+    if kind == "inspectWeapon" then
+        local label = lower:match("^it looks like (.-)%.$")
+        if label then
+            local work = session.weaponCheck
+            local item = itemName(label)
+            local broken = item:find("%f[%a]broken%f[%A]") ~= nil
+            if broken == work.discard and weaponBase(item) == work.weapon then
+                work.confirmed = pending.selector
+            end
+            return complete(now)
+        end
+        if missingItem(lower) or lower:match("^you cannot see ") then return complete(now) end
+        return
+    end
     if kind == "discardWeapon" then
         local thrown = lower:match("^you throw your (.-) which flies")
         if thrown then
-            if not thrown:match("^broken%s+") or weaponBase(thrown) ~= pending.weapon then
-                return GrindTarget.stop("The game threw a different item. Check your equipment before restarting.")
+            if thrown:match("^broken%s+") and weaponBase(thrown) == pending.weapon then
+                session.brokenWeapon, session.weaponCheck = nil, nil
+            else
+                say("The game reported a different item. Checking inventory for the broken " .. pending.weapon .. ".")
+                if session.weaponCheck then session.weaponCheck.retry = true end
             end
-            session.brokenWeapon, session.carried = nil, nil
+            session.carried = nil
             return complete(now)
         end
-        if lower:match("^i see no ") or lower:match("^i don't see ")
-            or lower:match("^you don't have ") or lower:match("^you cannot ") then
-            return GrindTarget.stop("Could not throw the broken " .. pending.weapon .. ". " .. lower)
+        if missingItem(lower) or lower:match("^you cannot ") or lower:find("perfectly good weapon", 1, true) then
+            if session.weaponCheck then session.weaponCheck.retry = true end
+            session.carried = nil
+            return complete(now)
         end
         return
     end
@@ -752,18 +775,27 @@ local function reply(pending, lower, now)
         return complete(now)
     elseif kind == "unready" and (lower:match("^you return your ") or lower:match("^you sling your ")
         or lower:match("^you unready your ") or lower:match("^you remove your ")) then
-        if session.carried and session.weapon then table.insert(session.carried, session.weapon) end
+        if session.brokenWeapon then session.carried = nil
+        elseif session.carried and session.weapon then table.insert(session.carried, session.weapon) end
         session.weapon, session.loaded = nil, false
         return complete(now)
     elseif kind == "ready" then
         local weapon = lower:match("^the (.+) is now your ready weapon%.$")
         if weapon then
             session.weapon, session.loaded = weapon, false
-            if not fits(stages[session.stage], weapon) then
+            if not fits(stages[session.stage], weapon) or (pending.weapon and weaponBase(weapon) ~= pending.weapon) then
                 return GrindTarget.stop("The game readied " .. weapon .. ". Check the weapon selectors.")
             end
-            if session.carried and pending.index then table.remove(session.carried, pending.index) end
+            if pending.weapon then
+                session.carried, session.weaponCheck = nil, nil
+            elseif session.carried and pending.index then
+                table.remove(session.carried, pending.index)
+            end
             session.replacementName, session.lastRestockStage = nil, nil
+            return complete(now)
+        end
+        if pending.weapon and missingItem(lower) then
+            session.carried = nil
             return complete(now)
         end
         if lower:match("^you already have a weapon readied") then
@@ -943,6 +975,36 @@ local function unreadyWeapon(stage)
     issue(verb .. stage.selector, "unready")
 end
 
+local function verifyWeapon(active, stage, weapon, count, discard)
+    local work = active.weaponCheck
+    if not work or work.weapon ~= weapon or work.discard ~= discard then
+        work = { weapon = weapon, discard = discard, tried = {} }
+        active.weaponCheck = work
+    end
+    if work.confirmed then
+        local selector = work.confirmed
+        work.confirmed = nil
+        if discard then return issue("throw " .. selector, "discardWeapon", { weapon = weapon }) end
+        return issue("ready " .. selector, "ready", { weapon = weapon })
+    end
+    -- The server's selector order can differ from the printed inventory order.
+    local keywords = stage.key == "sharp" and { "dagg", stage.selector } or { stage.selector }
+    for _, keyword in ipairs(keywords) do
+        for ordinal = 1, count do
+            local selector = numberedItem(keyword, ordinal)
+            if not work.tried[selector] then
+                work.tried[selector] = true
+                return issue("look at " .. selector, "inspectWeapon", { selector = selector })
+            end
+        end
+    end
+    if work.retry and not work.retried then
+        work.tried, work.retried = {}, true
+        return
+    end
+    GrindTarget.stop("Could not identify the " .. (discard and "broken " or "spare ") .. weapon .. " in inventory.")
+end
+
 local function recoverBrokenWeapon(active)
     if not active.carried then
         issue("inventory", "inventory", { carried = {} })
@@ -961,18 +1023,21 @@ local function recoverBrokenWeapon(active)
         unreadyWeapon(heldStage)
         return true
     end
-    local ordinal = 0
+    local count, found = 0, false
     for _, item in ipairs(active.carried) do
         if hasWord(item, selector) then
-            ordinal = ordinal + 1
+            count = count + 1
             if item:find("%f[%a]broken%f[%A]") and weaponBase(item) == broken then
-                issue("throw " .. numberedItem(selector, ordinal), "discardWeapon", { weapon = broken })
-                return true
+                found = true
             end
         end
     end
+    if found then
+        verifyWeapon(active, stage, broken, count, true)
+        return true
+    end
     -- A shattered weapon may no longer be carried. Continue with the spare check.
-    active.brokenWeapon = nil
+    active.brokenWeapon, active.weaponCheck = nil, nil
     return false
 end
 
@@ -1001,11 +1066,16 @@ local function ensureWeapon(stage)
                     if not spareIndex or weaponBase(item) == session.replacementName then
                         spareIndex, spareSelector = index, numberedItem(stage.selector, ordinal)
                     end
-                    if not session.replacementName or weaponBase(item) == session.replacementName then break end
+                    if not session.replacementName then break end
                 end
             end
         end
-        if spareIndex then return issue("ready " .. spareSelector, "ready", { index = spareIndex }) end
+        if spareIndex then
+            if session.replacementName then
+                return verifyWeapon(session, stage, weaponBase(session.carried[spareIndex]), ordinal, false)
+            end
+            return issue("ready " .. spareSelector, "ready", { index = spareIndex })
+        end
         if targetRooms[session.room] and session.lastRestockStage ~= stage.key then
             session.trip = { room = session.room, stock = stage.stock, stage = stage.key, bought = 0 }
             if session.replacementName and fits(stage, session.replacementName) then
@@ -1144,7 +1214,12 @@ local function tick()
             return finishSupplyList(pending, now)
         end
         if now >= pending.deadline then
-            if pending.kind == "psiHealth" then return complete(now) end
+            if pending.kind == "psiHealth" or pending.kind == "inspectWeapon" then return complete(now) end
+            if pending.kind == "discardWeapon" then
+                if active.weaponCheck then active.weaponCheck.retry = true end
+                active.carried = nil
+                return complete(now)
+            end
             if pending.kind == "tripWalk" then
                 return GrindTarget.stop(("%s route could not confirm '%s' from room %d to room %d.")
                     :format(active.trip.stock and "Supply Depot" or "Healer", pending.command, active.trip.room, pending.destination))
@@ -1364,7 +1439,7 @@ local function start(first, previous, train)
             session.skillRequestedAt = getEpoch()
         elseif equipmentCommands[verb] and not session.pending and not session.thrownWeapon then
             -- Refresh the weapon and ammo state before the next weapon action.
-            session.carried, session.loaded = nil, false
+            session.carried, session.loaded, session.weaponCheck = nil, false, nil
             session.skippedWeapons = {}
             session.readyAt = math.max(session.readyAt, getEpoch() + 0.75)
         elseif conflictingCommands[verb] or equipmentCommands[verb] then
