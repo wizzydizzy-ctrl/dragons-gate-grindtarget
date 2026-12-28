@@ -53,6 +53,7 @@ local knownSkills = { disarming = true, ["throw weapons"] = true }
 for _, stage in ipairs(stages) do knownSkills[stage.skill] = true end
 local competingTriggers = { "Hunting", "Grinding", "First Aid", "Looking", "Lay hands" }
 local equipmentCommands = { ready = true, wear = true, remove = true, unready = true }
+local targetActions = { attack = true, disarm = true, fire = true, psi = true, throw = true }
 local conflictingCommands = { nock = true, load = true, fire = true, throw = true, get = true, kill = true,
     attack = true, att = true, disarm = true,
     adv = true, advance = true, ret = true, retreat = true, psi = true, psionic = true }
@@ -70,6 +71,29 @@ end
 local function canUsePsi(status)
     local race, class = tostring(status.race or ""):lower(), tostring(status.class or ""):lower()
     return race == "psycian" or class == "psion"
+end
+
+local function currentHud(status)
+    local hud = DGHUD and DGHUD.controller
+    if not hud or not hud.started or not hud.character_entry_started then return end
+    local character = tostring(status.name or ""):lower():match("^%s*(%S+)")
+    if character and character == tostring(hud.character_entry_name or ""):lower():match("^%s*(%S+)") then return hud end
+end
+
+local function hudReportPending(hud, key, now, room)
+    local quiet = hud and hud.quiet_refresh
+    local batch = quiet and quiet.active
+    return batch and batch.expires and batch.expires > now and not batch.cancelled and not batch.interrupted
+        and batch.wanted and batch.wanted[key] and not (batch.visible and batch.visible[key])
+        and (key ~= "tac" or (tonumber(batch.room) == room and not batch.moved and not batch.rosterChanged))
+end
+
+local function freshHudTactics(hud, room, clock)
+    local tactical = hud and hud.tactical
+    local at = tactical and tactical.recorded
+    if not at or at > clock or clock - at > 8 or tactical.stale or tactical.failure or tactical.pending
+        or tonumber(tactical.room) ~= room or type(tactical.ranks) ~= "table" then return end
+    return { ranks = tactical.ranks, at = at }
 end
 
 local function clean(line)
@@ -136,6 +160,11 @@ local function issue(command, kind, details)
     local now = getEpoch()
     local pending = details or {}
     pending.command, pending.kind, pending.deadline = command, kind, now + 10
+    if targetActions[kind] and session.rangeErrors == 0 then
+        local status = state()
+        -- The HUD marks TAC stale when KILL is sent, even if it is rejected.
+        pending.tactical = freshHudTactics(currentHud(status), session.room, os.time())
+    end
     session.pending, session.readyAt = pending, now + 0.4
     session.sending = true
     send(command)
@@ -239,8 +268,7 @@ end
 local function reapTarget()
     session.disarmed = false
     session.rangeErrors, session.unchanged = 0, 0
-    session.attacks, session.hits, session.awaitingHit = 0, 0, nil
-    session.progressReports = 0
+    session.awaitingHit = nil
 end
 
 local function nextDisarmTarget()
@@ -274,6 +302,21 @@ local function skillCheckDue(active, remaining)
     return active.attacks >= (steady and 12 or 8) or active.hits >= (steady and 6 or 3)
 end
 
+local function hudCanCoverSkillCheck(hud, active, remaining, clock)
+    local quiet = hud and hud.quiet_refresh
+    local display = hud and hud.settings and hud.settings.display
+    local sections = display and display.auto_refresh_sections
+    local last = active.lastSkillReportAt
+    if not quiet or not quiet.due or not display or (sections and sections.skills == false)
+        or not last or (active.progressReports or 0) < 2 or (remaining or 0) <= 12
+        or (active.skills.disarming > 0 and active.skills.disarming <= 8) then return false end
+    local period = tonumber(display.auto_refresh_seconds) or 0
+    -- Keep practicing if the HUD is due soon. Bound the wait if it is busy
+    -- or its response is incomplete, and check sooner during a dry streak.
+    return period > 0 and period <= 60 and quiet.due <= clock + 12 and clock < last + period + 10
+        and active.attacks < 16 and active.hits < 10
+end
+
 local function recordSkills(report, now)
     local stage = stages[session.stage]
     local before = session.skills[stage.skill]
@@ -284,6 +327,7 @@ local function recordSkills(report, now)
     for label, level in pairs(report.levels) do session.levels[label] = level end
     session.disarmAttempts = 0
     session.skillReport, session.skillRequestedAt = nil, nil
+    session.lastSkillReportAt = report.hudAt or os.time()
     if session.pending and session.pending.kind == "skill" then
         session.scanned = true
         complete(now)
@@ -302,6 +346,31 @@ local function recordSkills(report, now)
         session.attacks, session.hits, session.unchanged = 0, 0, 0
         session.progressReports = before and remaining < before and (session.progressReports or 0) + 1 or 0
     end
+end
+
+local function reuseHudSkills(hud, status, now, clock)
+    local active = session
+    if not hud or active.skillReport or (active.pending and active.pending.kind == "skill") then return end
+    local quiet = hud.quiet_refresh
+    local at = quiet and quiet.updated and quiet.updated.skill
+    local snapshot = hud.collector and hud.collector.snapshot and hud.collector.snapshot.skills
+    if not at or at > clock or clock - at > 30 or (active.lastSkillReportAt and at <= active.lastSkillReportAt)
+        or not snapshot or not snapshot.items or snapshot == active.hudSkillSnapshot
+        or (quiet.pending and quiet.pending.skill) then return end
+    local report = { rows = {}, levels = {}, stage = active.stage, hudAt = at }
+    for _, row in ipairs(snapshot.items) do
+        local label = type(row.name) == "string" and row.name:lower()
+        if label == "throw weapons" then label = "thrown weapons" end
+        if knownSkills[label] then
+            report.rows[label], report.levels[label] = tonumber(row.remain), tonumber(row.level)
+        end
+    end
+    local canPsi = canUsePsi(status)
+    for _, stage in ipairs(stages) do
+        if (stage.key ~= "psi" or canPsi) and (not report.rows[stage.skill] or not report.levels[stage.skill]) then return end
+    end
+    active.hudSkillSnapshot, active.scanned = snapshot, true
+    recordSkills(report, now)
 end
 
 local function readSkills(line, lower, now)
@@ -485,7 +554,7 @@ local function reply(pending, lower, now)
         return
     end
     local sweeping = session.stage == disarmStage
-    local targetAction = kind == "fire" or kind == "throw" or kind == "disarm" or kind == "attack" or kind == "psi"
+    local targetAction = targetActions[kind]
     if targetAction and (lower == "but the practice target is dead!"
         or lower:match("^but the %d+%a+ practice target is dead!$")
         or lower == "you need only to search or strip the dead.") then
@@ -514,7 +583,8 @@ local function reply(pending, lower, now)
             session.rangeMove = "ret 1"
             session.rangeAction = kind
         else
-            session.rangeCheck = { target = target, ranged = ranged, tooClose = tooClose, tooFar = tooFar }
+            session.rangeCheck = { target = target, ranged = ranged, tooClose = tooClose, tooFar = tooFar,
+                tactical = pending.tactical }
             session.rangeAction = kind
         end
         return complete(now)
@@ -598,15 +668,16 @@ local function reply(pending, lower, now)
     elseif kind == "throw" and lower:match("^to throw that at an enemy, ready it and attack%.?$") then
         return GrindTarget.stop("The game rejected the readied throwing weapon. Check your gear.")
     elseif kind == "disarm" then
-        if lower:match("^you successfully disarm .-practice target ")
-            or lower == "but the target is not armed!" then
+        local failed = lower:match("^you fail to disarm .-practice target!")
+        if lower:match("^you successfully disarm .-practice target ") or lower == "but the target is not armed!"
+            or (failed and pending.targetDisarmed and not pending.targetGone) then
             if sweeping then return advanceSweep(pending, now) end
             if not pending.firstTargetGone then session.disarmed = true end
             if not pending.targetGone then nextDisarmTarget() end
             session.rangeErrors = 0
             return complete(now)
         end
-        if lower:match("^you fail to disarm .-practice target!") then
+        if failed then
             session.rangeErrors = 0
             return complete(now, 0.5)
         end
@@ -710,7 +781,14 @@ local function observe(raw)
     local index = tonumber(targetNumber) or 1
     local arrivals = tonumber(lower:match("^(%d+) practice targets just wandered in"))
         or (lower:match("^a practice target just wandered in") and 1)
-    if targetChange and targetChange:match("^falls into several pieces") then
+    local targetFell = targetChange and targetChange:match("^falls into several pieces")
+    if targetFell or arrivals or (targetChange and targetChange:match("^is knocked back"))
+        or lower:match("^you are knocked back") or lower:match("^you have been knocked back")
+        or lower:match("^you are sent reeling back") then
+        if session.pending then session.pending.tactical = nil end
+        if session.rangeCheck then session.rangeCheck.tactical = nil end
+    end
+    if targetFell then
         local pending = session.pending
         if session.stage == disarmStage and index == session.index then
             session.disarmed = false
@@ -720,14 +798,22 @@ local function observe(raw)
         end
         if index < session.index then session.index = session.index - 1 end
         if index == 1 and session.stage ~= disarmStage then
-            session.disarmed, session.unchanged, session.progressReports = false, 0, 0
+            session.disarmed, session.unchanged = false, 0
             if pending then pending.firstTargetGone = true end
         end
         if index <= session.index then session.sweepRecheck = nil end
         if session.targetCount then session.targetCount = math.max(0, session.targetCount - 1) end
-    elseif targetChange and tonumber(targetNumber) == session.index and targetChange:match("^was just disarmed by ") then
-        session.disarmed = true
-        if session.stage ~= disarmStage then nextDisarmTarget() end
+    elseif targetChange and index == session.index and targetChange:match("^was just disarmed by ") then
+        local pending = session.pending
+        if pending and pending.kind == "disarm" and pending.targetIndex == index and not pending.targetGone then
+            -- Let the outstanding reply advance the index exactly once.
+            pending.targetDisarmed = true
+        elseif session.stage == disarmStage then
+            session.index, session.sweepRecheck = index + 1, nil
+        else
+            session.disarmed = true
+            nextDisarmTarget()
+        end
     elseif arrivals and session.targetCount then
         session.targetCount = session.targetCount + arrivals
     end
@@ -853,6 +939,22 @@ local function finishTactics(pending, now)
     complete(now)
 end
 
+local function reuseHudTactics(hud, recovery, now, clock)
+    local tactical = freshHudTactics(hud, session.room, clock) or recovery.tactical
+    if not tactical or tactical.at > clock or clock - tactical.at > 8 then return end
+    local ranks = {}
+    for _, rank in ipairs(tactical.ranks) do
+        local count = 0
+        for _, group in ipairs(rank.groups or {}) do
+            if group.name:lower():gsub("%*$", "") == "practice target" then count = count + group.count end
+        end
+        ranks[rank.offset] = count
+    end
+    if ranks[0] == nil then return end
+    finishTactics({ ranks = ranks, recovery = recovery }, now)
+    return true
+end
+
 local function tryDisarm(target, vitals, waitForFatigue)
     local active = session
     local fatigue = tonumber(vitals.fatigue)
@@ -913,12 +1015,14 @@ local function tick()
     if tonumber(vitals.hp) and tonumber(vitals.hp) <= 0 then return GrindTarget.stop("HP reached zero.") end
     local other = competingScript()
     if other then return GrindTarget.stop(other .. " started. GrindTarget stopped.") end
-    local now = getEpoch()
+    local now, clock = getEpoch(), os.time()
+    local hud = currentHud(status)
     readRoundtime(vitals, now)
     local report = active.skillReport
     if report and now >= report.lastLine + 0.6 then
         if next(report.rows) then recordSkills(report, now) else active.skillReport = nil end
     end
+    reuseHudSkills(hud, status, now, clock)
     if now < math.max(active.readyAt, active.textReadyAt, active.gmcpReadyAt) then return end
     local pending = active.pending
     if pending then
@@ -944,7 +1048,8 @@ local function tick()
     if active.trip then return runTrip(active) end
     if active.brokenWeapon and recoverBrokenWeapon(active) then return end
     if active.skillReport then return end
-    local waitingForSkills = active.skillRequestedAt and now < active.skillRequestedAt + 1.25
+    local waitingForSkills = hudReportPending(hud, "skill", clock, active.room)
+        or (active.skillRequestedAt and now < active.skillRequestedAt + 1.25)
     if not active.scanned then
         if not waitingForSkills then issue("skill", "skill") end
         return
@@ -1014,11 +1119,14 @@ local function tick()
     end
     if active.rangeCheck then
         local recovery = active.rangeCheck
+        if hudReportPending(hud, "tac", clock, active.room) then return end
         active.rangeCheck = nil
+        if reuseHudTactics(hud, recovery, now, clock) then return end
         return issue("tac", "tac", { ranks = {}, recovery = recovery })
     end
-    if skillCheckDue(active, active.skills[stage.skill]) or (disarmEnabled and active.skills.disarming > 0
-        and (active.disarmAttempts or 0) >= 8) then
+    local remaining = active.skills[stage.skill]
+    if (skillCheckDue(active, remaining) or (disarmEnabled and active.skills.disarming > 0
+        and (active.disarmAttempts or 0) >= 8)) and not hudCanCoverSkillCheck(hud, active, remaining, clock) then
         if not waitingForSkills then issue("skill", "skill") end
         return
     end
