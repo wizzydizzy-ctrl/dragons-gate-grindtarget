@@ -6,6 +6,7 @@
 -- Try from the current rank. Reposition after the game reports a range problem.
 -- Sharp, blunt, and piercing practice disarm first while Disarming needs uses and fatigue is at least 3.
 -- Psi Dart waits for at least 2 fatigue and keeps 1 psi in reserve.
+-- Psycians and Psions also cast one Psi Dart between weapon attacks while Psionics needs uses.
 -- Visits the Training Grounds healer at 4 fatigue or less in every practice stage.
 -- Restocks two practice weapons at the Academy Supply Depot when no usable copies remain.
 -- grindtarget start [missile|thrown|sharp|blunt|pierce|psi] starts at an optional stage.
@@ -704,6 +705,7 @@ local function reply(pending, lower, now)
     local tooFar = lower:find("too far", 1, true) or lower:find("out of range", 1, true)
     if targetAction and (direction or tooClose or tooFar
         or lower:match("^you must move closer to your opponent") or lower:find("same rank", 1, true)) then
+        if pending.betweenAttacks then return complete(now) end
         if kind == "disarm" and not sweeping and pending.targetIndex ~= 1 then return complete(now) end
         session.rangeErrors = session.rangeErrors + 1
         local target = kind == "disarm" and targetOrdinal(pending.targetIndex or session.index) or "target"
@@ -755,6 +757,10 @@ local function reply(pending, lower, now)
     end
     if kind == "psi" and (lower:match("^you don't have enough psi") or lower:match("^you do not have enough psi")
         or lower:match("^you have insufficient psi") or lower:match("^you try, but find you don't have enough energy")) then
+        if pending.betweenAttacks then
+            session.psiReading, session.psiBalance = pending.psiReading, 0
+            return complete(now)
+        end
         session.requiredPsi = math.max(session.dartCost or defaultDartCost, (pending.psi or 0) + 1)
         return complete(now, 5)
     end
@@ -769,6 +775,7 @@ local function reply(pending, lower, now)
     end
     if lower:find("too tired", 1, true) or lower:find("too fatigued", 1, true)
         or lower:find("don't have enough energy", 1, true) then
+        if pending.betweenAttacks then return complete(now) end
         return GrindTarget.stop("Too fatigued to continue. Recover and run grindtarget start.")
     end
     if kind == "move" and (lower:match("^you advance ") or lower:match("^you retreat ")) then
@@ -847,10 +854,11 @@ local function reply(pending, lower, now)
     end
     if kind == "psi" then
         if lower == "you just don't have the energy for that!" then
+            if pending.betweenAttacks then session.psiReading, session.psiBalance = pending.psiReading, 0 end
             return complete(now, 2)
         end
         if lower == "you fail to focus your concentration properly." then
-            session.attacks = session.attacks + 1
+            if not pending.betweenAttacks then session.attacks = session.attacks + 1 end
             return complete(now, 1)
         end
         local points = tonumber(lower:match("^you expend (%d+) psi points?%.$"))
@@ -859,7 +867,7 @@ local function reply(pending, lower, now)
             session.dartCost, session.requiredPsi, session.rangeErrors = points, nil, 0
             session.psiReading = pending.psiReading
             session.psiBalance = math.max(0, pending.psi - points)
-            session.attacks, session.hits = session.attacks + 1, session.hits + 1
+            if not pending.betweenAttacks then session.attacks, session.hits = session.attacks + 1, session.hits + 1 end
             return complete(now, 0.5)
         end
     end
@@ -868,12 +876,14 @@ local function reply(pending, lower, now)
         or (kind == "attack" and lower:match("^you .* at the .-practice target!")) then
         session.lastCombatAt = now
         session.loaded, session.rangeErrors = false, 0
+        session.psiFollowup = true
         if kind == "throw" then session.thrownWeapon, session.weapon = session.weapon, nil end
         session.attacks = session.attacks + 1
         session.awaitingHit = true
         return complete(now, 0.5)
     end
     if lower:match("^you don't have ") or lower:match("^you do not have ") or lower:match("^you are unable to ") then
+        if pending.betweenAttacks then return complete(now) end
         return GrindTarget.stop(pending.command .. " failed. " .. lower)
     end
 end
@@ -1163,10 +1173,11 @@ local function psiMinimum(active)
     return math.max(active.dartCost or defaultDartCost, active.requiredPsi or 0) + 1
 end
 
-local function castPsiDart(target, vitals, now)
+local function castPsiDart(target, vitals, now, betweenAttacks)
     local active = session
     local fatigue = tonumber(vitals.fatigue)
     if not fatigue or fatigue < 2 then
+        if betweenAttacks then return end
         if active.waitingFor ~= "dartFatigue" then say("Waiting for at least 2 fatigue to use Psi Dart.") end
         active.waitingFor = "dartFatigue"
         return
@@ -1174,17 +1185,21 @@ local function castPsiDart(target, vitals, now)
     local psi, reading = psiAvailable(active, vitals)
     local minimum = psiMinimum(active)
     if not psi or psi < minimum then
-        if active.waitingFor ~= "psi" then say("Waiting for psi to use Psi Dart (need " .. minimum .. ").") end
-        active.waitingFor = "psi"
+        if not betweenAttacks then
+            if active.waitingFor ~= "psi" then say("Waiting for psi to use Psi Dart (need " .. minimum .. ").") end
+            active.waitingFor = "psi"
+        end
         -- GMCP can repeat the same value even after psi has recovered.
         if now >= (active.nextPsiCheck or 0) then
             active.nextPsiCheck = now + 12
-            issue("health", "psiHealth")
+            issue("health", "psiHealth", { betweenAttacks = betweenAttacks })
+            return true
         end
         return
     end
-    active.waitingFor = nil
-    issue("psi dart at " .. target, "psi", { psi = psi, psiReading = reading })
+    active.waitingFor, active.psiFollowup = nil, nil
+    issue("psi dart at " .. target, "psi", { psi = psi, psiReading = reading, betweenAttacks = betweenAttacks })
+    return true
 end
 
 local function tick()
@@ -1214,7 +1229,12 @@ local function tick()
             return finishSupplyList(pending, now)
         end
         if now >= pending.deadline then
-            if pending.kind == "psiHealth" or pending.kind == "inspectWeapon" then return complete(now) end
+            if pending.betweenAttacks and pending.kind == "psi" then
+                active.psiReading, active.psiBalance = pending.psiReading, 0
+            end
+            if pending.kind == "psiHealth" or pending.kind == "inspectWeapon" or pending.betweenAttacks then
+                return complete(now)
+            end
             if pending.kind == "discardWeapon" then
                 if active.weaponCheck then active.weaponCheck.retry = true end
                 active.carried = nil
@@ -1320,6 +1340,10 @@ local function tick()
         and (active.disarmAttempts or 0) >= 8)) and not hudCanCoverSkillCheck(hud, active, remaining, clock) then
         if not waitingForSkills then issue("skill", "skill") end
         return
+    end
+    if active.psiFollowup and stage.key ~= "psi" then
+        if stage.selector and canPsi and active.skills.psionics > 0 and castPsiDart("target", vitals, now, true) then return end
+        active.psiFollowup = nil
     end
     if stage.selector and not ensureWeapon(stage) then return end
     if active.stage == disarmStage then
