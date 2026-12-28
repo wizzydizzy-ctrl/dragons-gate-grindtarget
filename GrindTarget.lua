@@ -1,5 +1,5 @@
 -- Type grindtarget start inside a Target Room in the practice yard.
--- It trains the lowest-level unfinished weapon skill first, with Psi Dart for Psycians and Psions.
+-- It trains the lowest-level unfinished weapon skill first. Dedicated Psionics practice is manual.
 -- A skill with zero uses remaining is skipped. At the end, train the skills manually.
 -- Carry a blowgun, darts, a throwing dagger, a regular dagger, a club, and a short spear.
 -- A held quiver of darts can stay in the other hand.
@@ -398,12 +398,12 @@ local function advanceSweep(pending, now)
     complete(now)
 end
 
-local function lowestSkill(active, canPsi)
+local function lowestWeaponSkill(active)
     local choice, lowest
     for index = 1, disarmStage - 1 do
         local stage = stages[index]
         local level = active.levels[stage.skill]
-        if (stage.key ~= "psi" or canPsi) and not active.skippedWeapons[stage.key]
+        if stage.selector and not active.skippedWeapons[stage.key]
             and active.skills[stage.skill] and active.skills[stage.skill] > 0
             and level and (not lowest or level < lowest) then
             choice, lowest = index, level
@@ -1312,7 +1312,7 @@ local function tick()
         nextStage = active.preferredStage
     else
         active.preferredStage = nil
-        nextStage = lowestSkill(active, canPsi)
+        nextStage = lowestWeaponSkill(active)
     end
     local skippedWeapons = next(active.skippedWeapons) ~= nil
     if not nextStage and disarmEnabled and active.skills.disarming > 0 then nextStage = disarmStage end
@@ -1323,6 +1323,7 @@ local function tick()
     end
     if nextStage ~= active.stage then
         if active.skills[stage.skill] == 0 then say(stage.label .. " ready to train.") end
+        if stage.key == "psi" then active.waitingFor = nil end
         active.stage, stage = nextStage, stages[nextStage]
         active.disarmed, active.unchanged, active.awaitingHit = false, 0, nil
         active.attacks, active.hits, active.rangeErrors = 0, 0, 0
