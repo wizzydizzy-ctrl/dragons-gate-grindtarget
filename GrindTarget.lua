@@ -1512,43 +1512,57 @@ function GrindTarget.resumeAfterUpdate(previous)
 end
 
 local function showStatus()
-    say("Disarm " .. (disarmEnabled and "ON." or "OFF."))
-    local status = state()
-    if canUsePsi(status) then say("Psi Dart between attacks " .. (psiFollowupEnabled and "ON." or "OFF.")) end
+    local status, vitals = state()
     local active = session
-    if not active then return say("Stopped. Use grindtarget start inside a Target Room.") end
-    local _, vitals = state()
-    local stage = stages[active.stage]
-    local disarm = active.skills.disarming
-    say(("%s, %s uses left. Disarming %s. Next %s target %s."):format(stage.label,
-        tostring(active.skills[stage.skill] or "unknown"),
-        disarm == 0 and "ready to train" or (tostring(disarm or "unknown") .. " uses left"),
-        active.stage == disarmStage and "disarm" or "attack",
-        active.stage == disarmStage and targetOrdinal(active.index) or "1st"))
-    local psi = psiAvailable(active, vitals)
-    say(("Fatigue %s/%s. Available psi %s/%s."):format(tostring(tonumber(vitals.fatigue) or "?"),
-        tostring(tonumber(vitals.fatigue_max) or "?"), tostring(psi or "?"), tostring(tonumber(vitals.psi_max) or "?")))
-    local trip, pending = active.trip, active.pending
-    if trip then
-        if trip.awaitingEntry then return say("Waiting for you to re-enter on " .. active.name .. " after training.") end
-        local command = nextTripCommand(active)
-        local direction = trip.returning and "Returning to Target Room"
-            or (trip.stock and "Restocking at the Academy Supply Depot from Target Room"
-            or trip.training and "Training at the Academy Training Center from Target Room"
-            or "Traveling to the Healer's Shack from Target Room")
-        say(("%s #%d. Current room #%d. Next step %s."):format(direction, active.room, trip.room,
-            command or "resume practice"))
-        if trip.walkFailures then say(("Movement attempts blocked: %d of %d."):format(trip.walkFailures, walkAttempts)) end
+    local rows = {
+        { "Session", active and "RUNNING" or "STOPPED", active and "green" or "red" },
+        { "Disarm", disarmEnabled },
+        { "Psi Dart follow-up", canUsePsi(status) and psiFollowupEnabled or false },
+    }
+    local function add(label, value, color)
+        rows[#rows + 1] = { label, value, color }
     end
-    if active.brokenWeapon then say("Replacing broken " .. active.brokenWeapon .. ".") end
-    if pending then return say("Waiting for the reply to " .. pending.command .. ".") end
-    if active.waitingFor == "psi" then return say(("Waiting for at least %d psi."):format(psiMinimum(active))) end
-    if active.waitingFor == "dartFatigue" then return say("Waiting for at least 2 fatigue to cast Psi Dart.") end
-    if active.waitingFor == "fatigue" then
-        return say(("Waiting for at least %d fatigue to disarm."):format(active.requiredDisarmFatigue or 3))
+    if active then
+        local stage = stages[active.stage]
+        local disarm = active.skills.disarming
+        add("Practice", stage.label)
+        add("Uses left", active.skills[stage.skill])
+        add("Disarming uses", disarm == 0 and "Ready to train" or disarm)
+        add(active.stage == disarmStage and "Next disarm target" or "Next attack target",
+            active.stage == disarmStage and targetOrdinal(active.index) or "1st")
+        add("Fatigue", ("%s / %s"):format(vitals.fatigue or "?", vitals.fatigue_max or "?"))
+        if canUsePsi(status) then
+            add("Available psi", ("%s / %s"):format(psiAvailable(active, vitals) or "?", vitals.psi_max or "?"))
+        end
+        local trip, pending = active.trip, active.pending
+        if trip then
+            local direction = trip.awaitingEntry and ("Waiting to re-enter as " .. active.name)
+                or trip.returning and "Returning to the Target Room"
+                or trip.stock and "Going to the Supply Depot"
+                or trip.training and "Going to the Training Center"
+                or "Going to the Healer's Shack"
+            rows[1] = { "Session", trip.awaitingEntry and "WAITING" or "TRAVELING", "yellow" }
+            add("Trip", direction)
+            add("Practice room", active.room)
+            add("Current room", trip.room)
+            if not trip.awaitingEntry then add("Next step", nextTripCommand(active) or "Resume practice") end
+            if trip.walkFailures then add("Blocked moves", ("%d / %d"):format(trip.walkFailures, walkAttempts), "yellow") end
+        end
+        if active.brokenWeapon then add("Replacing", active.brokenWeapon, "yellow") end
+        local waiting = pending and ("Reply to " .. pending.command)
+            or active.waitingFor == "psi" and ("%d psi needed"):format(psiMinimum(active))
+            or active.waitingFor == "dartFatigue" and "2 fatigue needed for Psi Dart"
+            or active.waitingFor == "fatigue" and ("%d fatigue needed to disarm"):format(active.requiredDisarmFatigue or 3)
+        local left = math.max(active.textReadyAt, active.gmcpReadyAt) - getEpoch()
+        if not waiting and left > 0 then waiting = ("Roundtime (%.1f seconds)"):format(left) end
+        if waiting then add("Waiting for", waiting, "yellow") end
     end
-    local left = math.max(active.textReadyAt, active.gmcpReadyAt) - getEpoch()
-    if left > 0 then say(("Waiting for roundtime (%.1f seconds)."):format(left)) end
+    if settings.statusBox then return settings.statusBox("GrindTarget", settings.version, rows) end
+    for _, row in ipairs(rows) do
+        local value = row[2]
+        if type(value) == "boolean" then value = value and "ON" or "OFF" end
+        say(row[1] .. "  " .. tostring(value or "Unknown"))
+    end
 end
 
 local function requestTraining()
