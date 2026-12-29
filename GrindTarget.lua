@@ -551,7 +551,7 @@ local function readReport(pending, line, lower, now)
             elseif label and (slot:find("(right hand)", 1, true) or slot:find("(left hand)", 1, true)
                 or slot:find("(both hands)", 1, true)) then
                 local held = itemName(label .. (slot:find("broken", 1, true) and " broken" or ""))
-                if held:match("^quiver of .-%f[%a]darts?%f[%A]") then return true end
+                if weaponBase(held):match("^quiver of .-%f[%a]darts?%f[%A]") then return true end
                 if pending.weapon then
                     GrindTarget.stop("More than one held item besides the dart quiver. Free your weapon hand before starting.")
                 else
