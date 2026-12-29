@@ -18,6 +18,7 @@
 if _G.GrindTarget and _G.GrindTarget.isRunning() then _G.GrindTarget.stop("Reloading.") end
 local settings = ...
 settings = type(settings) == "table" and settings or {}
+local stance = settings.stance
 local disarmEnabled = settings.disarmEnabled ~= false
 local psiFollowupEnabled = settings.psiFollowupEnabled ~= false
 local GrindTarget = {}
@@ -897,6 +898,7 @@ end
 
 local function observe(raw)
     if not session then return end
+    if stance then stance.observe(raw) end
     local line, now = clean(raw), getEpoch()
     local lower = line:lower()
     observeTraining(lower, now)
@@ -1279,6 +1281,8 @@ local function tick()
         return issue("get throw", "recover")
     end
     if active.trip then return runTrip(active) end
+    if not active.trainRequested and (tonumber(vitals.fatigue) or 0) > 4
+        and stance and stance.step("defensive", now) then return end
     if active.trainRequested then
         active.trainRequested = nil
         active.trip = { room = active.room, training = true }
@@ -1478,7 +1482,10 @@ local function start(first, previous, train)
     for _, event in ipairs({ "sysDisconnectionEvent", "gmcp.Room.Info", "gmcp.Char.Status" }) do
         local id = registerAnonymousEventHandler(event, function(eventName)
             if not session then return end
-            if eventName == "sysDisconnectionEvent" then return GrindTarget.stop("Disconnected.") end
+            if eventName == "sysDisconnectionEvent" then
+                if stance then stance.reset() end
+                return GrindTarget.stop("Disconnected.")
+            end
             local current, _, info = state()
             checkLocation(current, info)
         end)
@@ -1556,6 +1563,11 @@ local function showStatus()
         local left = math.max(active.textReadyAt, active.gmcpReadyAt) - getEpoch()
         if not waiting and left > 0 then waiting = ("Roundtime (%.1f seconds)"):format(left) end
         if waiting then add("Waiting for", waiting, "yellow") end
+    end
+    if stance then
+        local current, eligible = stance.status()
+        add("Stance eligible", eligible)
+        add("Combat stance", current)
     end
     if settings.statusBox then return settings.statusBox("GrindTarget", settings.version, rows) end
     for _, row in ipairs(rows) do

@@ -1,4 +1,4 @@
-local config, makeEngine, makeUpdater, makeDigest, makeStatusBox = ...
+local config, makeEngine, makeUpdater, makeDigest, makeStatusBox, makeStance = ...
 local name = "GrindTarget"
 local root = getMudletHomeDir() .. "/DragonGateCombat"
 local package = {
@@ -103,7 +103,7 @@ end
 local disarmPath = package.directory .. "/disarm.txt"
 local psiPath = package.directory .. "/psi-followup.txt"
 makeEngine({
-    statusBox = makeStatusBox(), version = package.version,
+    statusBox = makeStatusBox(), version = package.version, stance = makeStance(),
     disarmEnabled = readToggle(disarmPath),
     saveDisarm = function(enabled) return saveToggle(disarmPath, enabled) end,
     psiFollowupEnabled = readToggle(psiPath),

@@ -49,6 +49,8 @@ Psi Dart between weapon attacks is on by default for Psycians and Psions. Use `g
 
 `grindtarget train` works from any Training Grounds Target Room. It finishes the current practice action and walks to the Academy Training Center. It runs DGHUD's `trainall` on arrival once 35 seconds have elapsed since the last practice combat action it saw. The walk counts toward the wait. Enable `trainall` in the HUD first. If combat blocks training, it retries every five seconds. Once the batch finishes, it returns to the same Target Room, refreshes skills, and starts practice. If the game sends your character to the menu for a training wait, re-enter on that character when training is over to continue the return trip. `grindtarget stop` cancels the trip and any training commands still queued locally.
 
+This script sets Defensive on characters with verified stance eligibility. The status box shows whether the current character is eligible.
+
 ## What it does
 
 GrindTarget checks your gear, skill levels, and remaining uses. It picks the lowest-level unfinished weapon skill and switches when that skill is ready to train. Ties use missile, thrown, sharp, blunt, then piercing. It tries the next action from your current position. If the game rejects the range, it moves when the reply gives a direction, or checks `tac` to work out how to reposition.
