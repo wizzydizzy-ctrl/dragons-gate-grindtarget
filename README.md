@@ -21,6 +21,8 @@ The installer can replace an older local copy. Stop that older copy first. The i
 
 ## Commands
 
+After the script name, use a unique prefix of at least three letters or a singular or plural form. For example, try `grindtarget dis off` or `grindtarget start thr`. Ambiguous prefixes list the available choices.
+
 ```text
 grindtarget
 grindtarget start
