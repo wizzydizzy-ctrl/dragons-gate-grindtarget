@@ -900,6 +900,11 @@ local function observe(raw)
     if not session then return end
     if stance then stance.observe(raw) end
     local line, now = clean(raw), getEpoch()
+    if DGAutoLight and DGAutoLight.waitForLocalLight(session, raw) then
+        if not session.pending or session.pending.kind ~= "tripWalk" then session.pending = nil end
+        session.rangeCheck, session.rangeMove, session.rangeMoveTarget, session.carried = nil, nil, nil, nil
+        return
+    end
     local lower = line:lower()
     observeTraining(lower, now)
     if lower:find("command queue cleared", 1, true) or lower:find("type-ahead queue full", 1, true) then
@@ -1227,6 +1232,7 @@ local function castPsiDart(target, vitals, now, betweenAttacks)
 end
 
 local function tick()
+    if session and DGAutoLight and DGAutoLight.waiting(session) then return end
     local active = session
     if not active then return end
     local status, vitals, room = state()
