@@ -82,6 +82,7 @@ local function canUsePsi(status)
 end
 
 local function currentHud(status)
+    if settings.game then return settings.game.activeController(status.name, true) end
     local hud = DGHUD and DGHUD.controller
     if not hud or not hud.started or not hud.character_entry_started then return end
     local character = tostring(status.name or ""):lower():match("^%s*(%S+)")
@@ -546,7 +547,9 @@ local function readReport(pending, line, lower, now)
             session.weapon, session.carried = pending.weapon, pending.carried
             complete(now)
         elseif pending.section then
-            local label, slot = line:match("^(.-)%s+%[[%d.]+%s+lbs?%]%.?%s*(.*)$")
+            local label, slot
+            if settings.game then label, slot = settings.game.inventoryLabel(line, true)
+            else label, slot = line:match("^(.-)%s+%[[%d.]+%s+lbs?%]%.?%s*(.*)$") end
             if label and pending.section == "carried" then
                 pending.carried[#pending.carried + 1] = itemName(label .. (slot:find("broken",1,true) and " broken" or ""))
             elseif label and (slot:find("(right hand)", 1, true) or slot:find("(left hand)", 1, true)

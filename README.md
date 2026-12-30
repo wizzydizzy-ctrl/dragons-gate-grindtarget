@@ -76,6 +76,8 @@ You can change equipment when GrindTarget is between actions, such as while wait
 
 Use `grindtarget check` to check for a release and `grindtarget update` to install it. The updater verifies the download before replacing the package. If you update during practice, it resumes the session when the character and room still match. Stop practice before running `grindtarget rollback` to restore the previous verified release.
 
+With [Dragon’s Gate Core](https://github.com/wizzydizzy-ctrl/dragons-gate-core) installed, `dgcore status` includes this package and `dgcore update` updates it along with the other installed automations.
+
 ## Build
 
 ```sh

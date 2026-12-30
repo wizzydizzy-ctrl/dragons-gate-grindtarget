@@ -55,12 +55,14 @@ def build(version, output):
     engine = lua_function("GrindTarget.lua")
     updater = lua_function("updater.lua")
     digest = lua_function("sha256.lua")
+    client = lua_function("CoreClient.lua")
+    game_data = lua_function("GameData.lua")
     status_box = lua_function("StatusBox.lua")
     stance = lua_function("CombatStance.lua")
 
     package = output / "GrindTarget.mpackage"
     abbreviations = lua_function("CommandAbbreviations.lua")
-    runtime = initialize + f'initialize({{version = "{version}", repository = "{REPO}"}}, {engine}, {updater}, {digest}, {status_box}, {stance}, {abbreviations})\n'
+    runtime = initialize + f'initialize({{version = "{version}", repository = "{REPO}"}}, {engine}, {updater}, {digest}, {status_box}, {stance}, {abbreviations}, {client}, {game_data})\n'
     write_package(package, version, runtime, r"(?i)^grindtarget(?:[ \t]+(.*))?$")
 
     install = initialize + (
